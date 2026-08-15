@@ -31,7 +31,7 @@ async function init() {
   await loadICCache();
   await loadCrossSectionDates();
   await refreshCrossSectionFactors();
-  renderRollingCohort();
+  switchPage(pageFromHash());
 }
 
 function initCrossSection() {
@@ -74,6 +74,13 @@ function switchPage(page) {
   document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
   document.getElementById(cfg.elId).classList.add("active");
   cfg.render();
+  if (location.hash !== "#" + page) history.replaceState(null, "", "#" + page);
+}
+
+// URL hash → 页面（支持直接通过 URL 打开指定页面，用于截图等场景）
+function pageFromHash() {
+  const h = location.hash.replace(/^#/, "");
+  return PAGES[h] ? h : DEFAULT_PAGE;
 }
 
 // ---- 因子跳转（从滚动 cohort 表点击触发） ----

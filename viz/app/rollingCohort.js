@@ -112,7 +112,7 @@ function renderHeatmap(r) {
   }
   const famAnnot = famSpans.map((sp) => ({
     x: -0.6, y: sp.start + sp.count / 2 - 0.5, xref: "x", yref: "y",
-    text: sp.fam, showarrow: false, font: {size: 10, color: famColor(sp.fam)}, textangle: -90,
+    text: sp.fam, showarrow: false, font: {family: LAYOUT.font.family, size: 10, color: famColor(sp.fam)}, textangle: -90,
   }));
   const traces = [{
     type: "heatmap", z, x: cohortSelectates, y: facRows.map((f) => f.name),
@@ -120,8 +120,8 @@ function renderHeatmap(r) {
     zmin: -0.08, zmax: 0.08,
     hovertemplate: "%{y} @ %{x}<br>60日IC=%{z:.4f}<extra></extra>",
     showscale: true,
-    colorbar: {title: {text: "60日IC"}, orientation: "h", x: 0.5, xanchor: "center",
-      y: -0.22, yanchor: "top", len: 0.5, thickness: 14, tickfont: {size: 10}},
+    colorbar: {title: {text: "60日IC", font: {family: LAYOUT.font.family}}, orientation: "h", x: 0.5, xanchor: "center",
+      y: -0.22, yanchor: "top", len: 0.5, thickness: 14, tickfont: {family: LAYOUT.font.family, size: 10}},
   }];
   if (selX.length) {
     traces.push({
@@ -135,8 +135,8 @@ function renderHeatmap(r) {
     ...LAYOUT, width: chartW, height: chartH,
     title: `${state.summary[state.index].label} · 周度 cohort × 因子（60日滚动IC，黑框=当次入选建模）`,
     margin: {...LAYOUT.margin, l: 150, b: 120, t: 60, r: 30},
-    xaxis: {type: "category", tickangle: 45, tickfont: {size: 9}, gridcolor: "#2d3a4d", automargin: true, nticks: Math.min(20, cohortSelectates.length)},
-    yaxis: {type: "category", autorange: "reversed", tickfont: {size: 8}, gridcolor: "#2d3a4d", automargin: true},
+    xaxis: {type: "category", tickangle: 45, tickfont: {family: LAYOUT.font.family, size: 9}, gridcolor: "#2d3a4d", automargin: true, nticks: Math.min(20, cohortSelectates.length)},
+    yaxis: {type: "category", autorange: "reversed", tickfont: {family: LAYOUT.font.family, size: 8}, gridcolor: "#2d3a4d", automargin: true},
     shapes: famBoundaries, annotations: famAnnot,
   }, {responsive: false, displayModeBar: true});
   const sm = r.screen_mode || "ic";
@@ -153,11 +153,11 @@ function renderCohortBar(r) {
     type: "bar", x: cohortSelectates, y: cohorts.map((c) => c.n_factors),
     marker: {color: "#4cc4ff"},
     text: cohorts.map((c) => c.n_factors), textposition: "outside",
-    textfont: {size: 10, color: "#9fb2c4"},
+    textfont: {family: LAYOUT.font.family, size: 10, color: "#9fb2c4"},
   }], {
     ...LAYOUT, title: "每次建模入选因子数",
     margin: {...LAYOUT.margin, b: 90, t: 40},
-    xaxis: {type: "category", tickangle: 45, tickfont: {size: 10}, gridcolor: "#e6ecf3", automargin: true, nticks: Math.min(20, cohortSelectates.length)},
+    xaxis: {type: "category", tickangle: 45, tickfont: {family: LAYOUT.font.family, size: 10}, gridcolor: "#e6ecf3", automargin: true, nticks: Math.min(20, cohortSelectates.length)},
     yaxis: {...LAYOUT.yaxis, title: "入选因子数", zeroline: true},
   }, {responsive: true});
 }

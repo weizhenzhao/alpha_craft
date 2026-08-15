@@ -16,7 +16,7 @@ export const FAM_COLOR = {
 export const LAYOUT = {
   paper_bgcolor: "rgba(0,0,0,0)",
   plot_bgcolor: "rgba(0,0,0,0)",
-  font: {color: "#6b7a90", size: 11},
+  font: {family: "Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif", color: "#6b7a90", size: 11},
   margin: {l: 50, r: 20, t: 30, b: 40},
   xaxis: {gridcolor: "#e6ecf3", zerolinecolor: "#dde4ee"},
   yaxis: {gridcolor: "#e6ecf3", zerolinecolor: "#dde4ee"},
