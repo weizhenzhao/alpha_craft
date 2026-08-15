@@ -60,6 +60,9 @@ viz/__pycache__/
 events.out.tfevents.*
 *.jsonl
 
+# 保留 README 截图
+!viz/screenshots/*.png
+
 # RL 实验产物
 archive/rl/rl_factor_results/
 archive/rl/rl_quick_test/
