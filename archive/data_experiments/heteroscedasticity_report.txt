@@ -1,0 +1,73 @@
+==============================================================================
+异方差诊断报告 — predict_linear.csv
+==============================================================================
+样本量: 1779  | 股票数: 498  | 行业数: 30
+日期范围: 2025-01-02 ~ 2026-07-09
+
+[1] OLS 回归:  y(第二天真实收益率) ~ const + yhat(predicted_future_return)
+                            OLS Regression Results                            
+==============================================================================
+Dep. Variable:                      y   R-squared:                       0.001
+Model:                            OLS   Adj. R-squared:                  0.000
+Method:                 Least Squares   F-statistic:                     1.602
+Date:                Tue, 14 Jul 2026   Prob (F-statistic):              0.206
+Time:                        07:58:56   Log-Likelihood:                 3712.8
+No. Observations:                1779   AIC:                            -7422.
+Df Residuals:                    1777   BIC:                            -7411.
+Df Model:                           1                                         
+Covariance Type:            nonrobust                                         
+==============================================================================
+                 coef    std err          t      P>|t|      [0.025      0.975]
+------------------------------------------------------------------------------
+const         -0.0035      0.005     -0.640      0.522      -0.014       0.007
+yhat           2.3634      1.867      1.266      0.206      -1.299       6.026
+==============================================================================
+Omnibus:                     1156.112   Durbin-Watson:                   1.798
+Prob(Omnibus):                  0.000   Jarque-Bera (JB):            49487.375
+Skew:                           2.448   Prob(JB):                         0.00
+Kurtosis:                      28.370   Cond. No.                     2.62e+03
+==============================================================================
+
+Notes:
+[1] Standard Errors assume that the covariance matrix of the errors is correctly specified.
+[2] The condition number is large, 2.62e+03. This might indicate that there are
+strong multicollinearity or other numerical problems.
+
+[2] Breusch-Pagan 检验  (H0: 同方差)
+    LM stat = 32.6253, p = 0.3869
+    F  stat = 1.0528, p = 0.388
+    -> 不能拒绝同方差  (5%显著水平)
+
+[3] White 检验  (H0: 同方差, 不依赖方差结构假设)
+    LM stat = 9.4866, p = 0.00871
+    F  stat = 4.7607, p = 0.008669
+    -> 拒绝同方差(存在异方差)  (5%显著水平)
+
+[4] Group-wise 异方差:  以市值代理划分'沪深300风格' vs '中证500风格'
+    (a) 主切分: 市值中位数
+        Large组残差方差 = 8.5476e-04
+        Mid组  残差方差 = 9.4102e-04
+        方差比 Large/Mid = 0.9083
+        Levene          W = 0.1002, p = 0.7516
+        Brown-Forsythe  W = 0.1508, p = 0.6978
+        Bartlett        T = 2.0513, p = 0.1521
+        -> 不能拒绝两组方差相等
+
+    (b) 纯化切分: 30/70分位之间剔除
+        Large组残差方差 = 7.5174e-04
+        Mid组  残差方差 = 6.2554e-04
+        方差比 Large/Mid = 1.2017
+        Levene          W = 0.7405, p = 0.3897
+        Brown-Forsythe  W = 0.6717, p = 0.4126
+        Bartlett        T = 4.4897, p = 0.0341
+        -> 不能拒绝两组方差相等
+
+[5] 标准误对比 (OLS vs HC3 vs 行业+日期双重聚类)
+            OLS       HC3  Cluster(industry+dt)
+const  0.005443  0.006230              0.006686
+yhat   1.867353  2.222797              2.406034
+
+    解读: 若 HC3 / Cluster 显著大于 OLS, 说明同方差假设下的 t 检验过度乐观,
+          即异方差对推断有实质影响 —— 必须改用稳健标准误。
+
+[6] 诊断图已保存: /root/autodl-tmp/alpha_craft/data/heteroscedasticity_plots.png

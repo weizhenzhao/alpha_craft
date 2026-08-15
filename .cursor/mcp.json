@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "alpha-craft": {
+      "command": "/root/miniconda3/bin/python",
+      "args": ["-m", "tools.mcp_server"],
+      "cwd": "/root/autodl-tmp/alpha_craft",
+      "env": {
+        "INDUSTRY_SOURCE": "sw"
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+# 在本目录准备 .env（含 MOONSHOT_API_KEY）后：
+#   docker compose up --build
+#
+# 构建阶段会把 .env 中的变量代入 build args（勿推公共仓库）。
+# 启动参数与本地一致：--interval 5 --level C --max-items 3 --model moonshot-v1-8k
+# 持久化：state / jsonl / cls_csv 在 /app/var
+
+services:
+  keyword-sentiment-viewer:
+    build:
+      context: .
+      args:
+        MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
+        KIMI_API_KEY: ${KIMI_API_KEY:-}
+    image: keyword-sentiment-viewer:latest
+    ports:
+      - "${PORT:-8765}:8765"
+    volumes:
+      - keyword_viewer_data:/app/var
+    command:
+      - python
+      - live_server.py
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8765"
+      - --interval
+      - "5"
+      - --level
+      - C
+      - --max-items
+      - "3"
+      - --model
+      - moonshot-v1-8k
+      - --state-file
+      - var/cls_telegraph_kimi_state.json
+      - --output-jsonl
+      - var/cls_telegraph_kimi_results.jsonl
+      - --cls-dir
+      - var/cls_csv
+
+volumes:
+  keyword_viewer_data:

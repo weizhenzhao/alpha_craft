@@ -1,0 +1,15 @@
+# 每周一至周五 17:00 执行 alpha_craft 全流程（周六、周日不触发）
+
+# 手动执行 命令
+# nohup ./daily_pipeline.sh >> logs/daily_pipeline_$(date +%Y%m%d_%H%M).log 2>&1 &
+
+# 安装方法: crontab -e 然后粘贴下面一行（请将 /root/autodl-tmp/alpha_craft 改为实际路径）
+# 1-5 表示周一到周五
+#
+# 0 17 * * 1-5 cd /root/autodl-tmp/alpha_craft && ./daily_pipeline.sh >> logs/daily_pipeline.log 2>&1
+#
+# 若需先创建 logs 目录:
+#   mkdir -p /root/autodl-tmp/alpha_craft/logs
+#
+# 或使用 nohup 在后台运行（不依赖 cron）:
+#   0 17 * * 1-5 cd /root/autodl-tmp/alpha_craft && nohup ./daily_pipeline.sh >> logs/daily_pipeline_$(date +\%Y\%m\%d).log 2>&1 &

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0b1a2e" />
+  <title>新闻市场</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="main-feed" id="mainFeed">
+    <section class="pane" aria-label="要闻与模型研读">
+      <div class="pane-scroll" id="scroll-model">
+        <ul class="news-list" id="list-model" aria-label="要闻列表"></ul>
+        <div class="sentinel" id="sentinel-model" aria-hidden="true"></div>
+        <p class="end" id="end-model" hidden>已加载全部</p>
+      </div>
+    </section>
+  </main>
+
+  <div class="detail-modal" id="detailModal" hidden aria-modal="true" role="dialog" aria-labelledby="detailTitle">
+    <div class="detail-backdrop" id="detailBackdrop" tabindex="-1"></div>
+    <div class="detail-panel" role="document">
+      <button type="button" class="detail-close" id="detailClose" aria-label="关闭">×</button>
+      <h2 id="detailTitle" class="detail-heading"></h2>
+      <p class="detail-meta" id="detailMeta"></p>
+      <p class="detail-summary" id="detailSummary" hidden></p>
+      <h3 class="detail-subh">正文</h3>
+      <div class="detail-pre-wrap" id="detailBody"></div>
+      <h3 class="detail-subh">AI 分析</h3>
+      <div class="detail-stocks" id="detailStocks"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

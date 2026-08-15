@@ -1,0 +1,15 @@
+{
+  "name": "alpha-craft-viz",
+  "version": "1.0.0",
+  "private": true,
+  "description": "alpha_craft 因子可视化前端。开发用原生 ESM，部署用 esbuild 打包单文件。",
+  "type": "module",
+  "scripts": {
+    "dev": "python3 server.py",
+    "build": "node build.mjs",
+    "serve:prod": "python3 server.py"
+  },
+  "devDependencies": {
+    "esbuild": "^0.23.0"
+  }
+}

@@ -1,0 +1,594 @@
+[
+  {
+    "alpha_idx": 0,
+    "expression": "alpha192"
+  },
+  {
+    "alpha_idx": 1,
+    "expression": "alpha114"
+  },
+  {
+    "alpha_idx": 2,
+    "expression": "alpha140"
+  },
+  {
+    "alpha_idx": 3,
+    "expression": "alpha046"
+  },
+  {
+    "alpha_idx": 4,
+    "expression": "alpha163"
+  },
+  {
+    "alpha_idx": 5,
+    "expression": "alpha171"
+  },
+  {
+    "alpha_idx": 6,
+    "expression": "alpha184"
+  },
+  {
+    "alpha_idx": 7,
+    "expression": "alpha041"
+  },
+  {
+    "alpha_idx": 8,
+    "expression": "alpha048"
+  },
+  {
+    "alpha_idx": 9,
+    "expression": "alpha026"
+  },
+  {
+    "alpha_idx": 10,
+    "expression": "alpha121"
+  },
+  {
+    "alpha_idx": 11,
+    "expression": "alpha168"
+  },
+  {
+    "alpha_idx": 12,
+    "expression": "alpha196"
+  },
+  {
+    "alpha_idx": 13,
+    "expression": "alpha111"
+  },
+  {
+    "alpha_idx": 14,
+    "expression": "alpha012"
+  },
+  {
+    "alpha_idx": 15,
+    "expression": "alpha008"
+  },
+  {
+    "alpha_idx": 16,
+    "expression": "alpha099"
+  },
+  {
+    "alpha_idx": 17,
+    "expression": "alpha025"
+  },
+  {
+    "alpha_idx": 18,
+    "expression": "alpha042"
+  },
+  {
+    "alpha_idx": 19,
+    "expression": "alpha166"
+  },
+  {
+    "alpha_idx": 20,
+    "expression": "alpha142"
+  },
+  {
+    "alpha_idx": 21,
+    "expression": "alpha120"
+  },
+  {
+    "alpha_idx": 22,
+    "expression": "alpha037"
+  },
+  {
+    "alpha_idx": 23,
+    "expression": "alpha054"
+  },
+  {
+    "alpha_idx": 24,
+    "expression": "alpha061"
+  },
+  {
+    "alpha_idx": 25,
+    "expression": "alpha185"
+  },
+  {
+    "alpha_idx": 26,
+    "expression": "alpha098"
+  },
+  {
+    "alpha_idx": 27,
+    "expression": "alpha002"
+  },
+  {
+    "alpha_idx": 28,
+    "expression": "alpha156"
+  },
+  {
+    "alpha_idx": 29,
+    "expression": "alpha004"
+  },
+  {
+    "alpha_idx": 30,
+    "expression": "alpha062"
+  },
+  {
+    "alpha_idx": 31,
+    "expression": "alpha006"
+  },
+  {
+    "alpha_idx": 32,
+    "expression": "alpha183"
+  },
+  {
+    "alpha_idx": 33,
+    "expression": "alpha035"
+  },
+  {
+    "alpha_idx": 34,
+    "expression": "alpha072"
+  },
+  {
+    "alpha_idx": 35,
+    "expression": "alpha038"
+  },
+  {
+    "alpha_idx": 36,
+    "expression": "alpha108"
+  },
+  {
+    "alpha_idx": 37,
+    "expression": "alpha086"
+  },
+  {
+    "alpha_idx": 38,
+    "expression": "alpha039"
+  },
+  {
+    "alpha_idx": 39,
+    "expression": "alpha033"
+  },
+  {
+    "alpha_idx": 40,
+    "expression": "alpha007"
+  },
+  {
+    "alpha_idx": 41,
+    "expression": "alpha170"
+  },
+  {
+    "alpha_idx": 42,
+    "expression": "alpha165"
+  },
+  {
+    "alpha_idx": 43,
+    "expression": "alpha005"
+  },
+  {
+    "alpha_idx": 44,
+    "expression": "alpha032"
+  },
+  {
+    "alpha_idx": 45,
+    "expression": "alpha164"
+  },
+  {
+    "alpha_idx": 46,
+    "expression": "alpha016"
+  },
+  {
+    "alpha_idx": 47,
+    "expression": "alpha091"
+  },
+  {
+    "alpha_idx": 48,
+    "expression": "alpha015"
+  },
+  {
+    "alpha_idx": 49,
+    "expression": "alpha064"
+  },
+  {
+    "alpha_idx": 50,
+    "expression": "alpha144"
+  },
+  {
+    "alpha_idx": 51,
+    "expression": "alpha087"
+  },
+  {
+    "alpha_idx": 52,
+    "expression": "alpha136"
+  },
+  {
+    "alpha_idx": 53,
+    "expression": "alpha113"
+  },
+  {
+    "alpha_idx": 54,
+    "expression": "alpha182"
+  },
+  {
+    "alpha_idx": 55,
+    "expression": "alpha154"
+  },
+  {
+    "alpha_idx": 56,
+    "expression": "alpha103"
+  },
+  {
+    "alpha_idx": 57,
+    "expression": "alpha125"
+  },
+  {
+    "alpha_idx": 58,
+    "expression": "alpha157"
+  },
+  {
+    "alpha_idx": 59,
+    "expression": "alpha105"
+  },
+  {
+    "alpha_idx": 60,
+    "expression": "alpha056"
+  },
+  {
+    "alpha_idx": 61,
+    "expression": "alpha073"
+  },
+  {
+    "alpha_idx": 62,
+    "expression": "alpha104"
+  },
+  {
+    "alpha_idx": 63,
+    "expression": "alpha130"
+  },
+  {
+    "alpha_idx": 64,
+    "expression": "alpha191"
+  },
+  {
+    "alpha_idx": 65,
+    "expression": "alpha123"
+  },
+  {
+    "alpha_idx": 66,
+    "expression": "alpha092"
+  },
+  {
+    "alpha_idx": 67,
+    "expression": "alpha181"
+  },
+  {
+    "alpha_idx": 68,
+    "expression": "alpha148"
+  },
+  {
+    "alpha_idx": 69,
+    "expression": "alpha141"
+  },
+  {
+    "alpha_idx": 70,
+    "expression": "alpha085"
+  },
+  {
+    "alpha_idx": 71,
+    "expression": "alpha077"
+  },
+  {
+    "alpha_idx": 72,
+    "expression": "alpha127"
+  },
+  {
+    "alpha_idx": 73,
+    "expression": "alpha115"
+  },
+  {
+    "alpha_idx": 74,
+    "expression": "alpha013"
+  },
+  {
+    "alpha_idx": 75,
+    "expression": "alpha076"
+  },
+  {
+    "alpha_idx": 76,
+    "expression": "alpha129"
+  },
+  {
+    "alpha_idx": 77,
+    "expression": "alpha186"
+  },
+  {
+    "alpha_idx": 78,
+    "expression": "alpha119"
+  },
+  {
+    "alpha_idx": 79,
+    "expression": "alpha101"
+  },
+  {
+    "alpha_idx": 80,
+    "expression": "alpha107"
+  },
+  {
+    "alpha_idx": 81,
+    "expression": "alpha180"
+  },
+  {
+    "alpha_idx": 82,
+    "expression": "alpha068"
+  },
+  {
+    "alpha_idx": 83,
+    "expression": "alpha169"
+  },
+  {
+    "alpha_idx": 84,
+    "expression": "alpha028"
+  },
+  {
+    "alpha_idx": 85,
+    "expression": "alpha151"
+  },
+  {
+    "alpha_idx": 86,
+    "expression": "alpha152"
+  },
+  {
+    "alpha_idx": 87,
+    "expression": "alpha179"
+  },
+  {
+    "alpha_idx": 88,
+    "expression": "alpha060"
+  },
+  {
+    "alpha_idx": 89,
+    "expression": "alpha146"
+  },
+  {
+    "alpha_idx": 90,
+    "expression": "alpha044"
+  },
+  {
+    "alpha_idx": 91,
+    "expression": "alpha074"
+  },
+  {
+    "alpha_idx": 92,
+    "expression": "alpha084"
+  },
+  {
+    "alpha_idx": 93,
+    "expression": "alpha155"
+  },
+  {
+    "alpha_idx": 94,
+    "expression": "alpha058"
+  },
+  {
+    "alpha_idx": 95,
+    "expression": "alpha094"
+  },
+  {
+    "alpha_idx": 96,
+    "expression": "alpha135"
+  },
+  {
+    "alpha_idx": 97,
+    "expression": "alpha131"
+  },
+  {
+    "alpha_idx": 98,
+    "expression": "alpha075"
+  },
+  {
+    "alpha_idx": 99,
+    "expression": "alpha132"
+  },
+  {
+    "alpha_idx": 100,
+    "expression": "alpha036"
+  },
+  {
+    "alpha_idx": 101,
+    "expression": "alpha177"
+  },
+  {
+    "alpha_idx": 102,
+    "expression": "alpha134"
+  },
+  {
+    "alpha_idx": 103,
+    "expression": "alpha116"
+  },
+  {
+    "alpha_idx": 104,
+    "expression": "alpha122"
+  },
+  {
+    "alpha_idx": 105,
+    "expression": "alpha010"
+  },
+  {
+    "alpha_idx": 106,
+    "expression": "alpha145"
+  },
+  {
+    "alpha_idx": 107,
+    "expression": "alpha176"
+  },
+  {
+    "alpha_idx": 108,
+    "expression": "alpha188"
+  },
+  {
+    "alpha_idx": 109,
+    "expression": "alpha069"
+  },
+  {
+    "alpha_idx": 110,
+    "expression": "alpha011"
+  },
+  {
+    "alpha_idx": 111,
+    "expression": "alpha021"
+  },
+  {
+    "alpha_idx": 112,
+    "expression": "alpha162"
+  },
+  {
+    "alpha_idx": 113,
+    "expression": "alpha043"
+  },
+  {
+    "alpha_idx": 114,
+    "expression": "alpha045"
+  },
+  {
+    "alpha_idx": 115,
+    "expression": "alpha200"
+  },
+  {
+    "alpha_idx": 116,
+    "expression": "alpha178"
+  },
+  {
+    "alpha_idx": 117,
+    "expression": "alpha022"
+  },
+  {
+    "alpha_idx": 118,
+    "expression": "alpha109"
+  },
+  {
+    "alpha_idx": 119,
+    "expression": "alpha198"
+  },
+  {
+    "alpha_idx": 120,
+    "expression": "alpha117"
+  },
+  {
+    "alpha_idx": 121,
+    "expression": "alpha159"
+  },
+  {
+    "alpha_idx": 122,
+    "expression": "alpha158"
+  },
+  {
+    "alpha_idx": 123,
+    "expression": "alpha124"
+  },
+  {
+    "alpha_idx": 124,
+    "expression": "alpha205"
+  },
+  {
+    "alpha_idx": 125,
+    "expression": "in_close_position_tail"
+  },
+  {
+    "alpha_idx": 126,
+    "expression": "in_last_30m_ret"
+  },
+  {
+    "alpha_idx": 127,
+    "expression": "in_last_hour_ret"
+  },
+  {
+    "alpha_idx": 128,
+    "expression": "in_afternoon_ret"
+  },
+  {
+    "alpha_idx": 129,
+    "expression": "in_lower_shadow"
+  },
+  {
+    "alpha_idx": 130,
+    "expression": "in_morning_vs_afternoon"
+  },
+  {
+    "alpha_idx": 131,
+    "expression": "in_vol_kurt"
+  },
+  {
+    "alpha_idx": 132,
+    "expression": "in_vol_skew"
+  },
+  {
+    "alpha_idx": 133,
+    "expression": "in_upper_shadow_open"
+  },
+  {
+    "alpha_idx": 134,
+    "expression": "in_upper_shadow_tail"
+  },
+  {
+    "alpha_idx": 135,
+    "expression": "涨跌幅(%)"
+  },
+  {
+    "alpha_idx": 136,
+    "expression": "成交量(万股)"
+  },
+  {
+    "alpha_idx": 137,
+    "expression": "成交金额(万元)"
+  },
+  {
+    "alpha_idx": 138,
+    "expression": "换手率(%)"
+  },
+  {
+    "alpha_idx": 139,
+    "expression": "PE市盈率"
+  },
+  {
+    "alpha_idx": 140,
+    "expression": "总市值(万元)"
+  },
+  {
+    "alpha_idx": 141,
+    "expression": "净利润"
+  },
+  {
+    "alpha_idx": 142,
+    "expression": "营业收入"
+  },
+  {
+    "alpha_idx": 143,
+    "expression": "净资产"
+  },
+  {
+    "alpha_idx": 144,
+    "expression": "个股动量_5d"
+  },
+  {
+    "alpha_idx": 145,
+    "expression": "个股动量_20d"
+  },
+  {
+    "alpha_idx": 146,
+    "expression": "行业动量_5d"
+  },
+  {
+    "alpha_idx": 147,
+    "expression": "行业动量_20d"
+  }
+]

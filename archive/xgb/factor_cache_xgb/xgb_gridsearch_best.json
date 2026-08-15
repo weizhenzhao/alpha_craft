@@ -1,0 +1,27 @@
+{
+  "metric": "test_ic",
+  "train_years": "2017,2018,2019,2020,2021,2022,2023,2024",
+  "test_years": "2025,2026",
+  "early_stop": false,
+  "early_stop_years": "2023",
+  "best_iteration": 400,
+  "best_test_ic": 0.04494143068216343,
+  "best_test_icir": 0.35973841987180777,
+  "best_train_ic": 0.12072451957823788,
+  "best_train_icir": 1.1251224393426362,
+  "best_overfit_gap": 0.07578308889607445,
+  "best_params": {
+    "max_depth": 5,
+    "n_estimators": 400,
+    "learning_rate": 0.05,
+    "reg_lambda": 10.0,
+    "reg_alpha": 1.0,
+    "subsample": 0.7,
+    "colsample_bytree": 0.7,
+    "min_child_weight": 100,
+    "gamma": 0.001
+  },
+  "n_combos": 600,
+  "xgb_device": "cuda",
+  "elapsed_seconds": 3063.9
+}

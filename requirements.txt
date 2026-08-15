@@ -1,0 +1,9 @@
+torch>=2.0.0
+transformers>=4.35.0
+accelerate>=0.24.0
+bitsandbytes>=0.41.0
+pandas>=2.0.0
+backtrader>=1.9.78
+tqdm>=4.65.0
+sentencepiece>=0.1.99
+protobuf>=3.20.0

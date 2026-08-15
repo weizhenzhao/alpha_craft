@@ -1,0 +1,70 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+
+# 大数据 / 模型产物（不入库）
+data/
+data_daily/
+alphas/
+factor_cache/
+factor_cache_csi300/
+factor_cache_csi500/
+factor_cache_csi1000/
+models_tfvf/
+news_out/
+cls_csv
+cls_news/data/
+iFinD同花顺股票日行情/
+industry/
+
+# 日志
+logs/
+*.log
+log_*.txt
+factor_gen/log_*.txt
+factor_gen/nohup.out
+
+# Node / 构建产物
+viz/node_modules/
+viz/dist/
+viz/__pycache__/
+
+# 编辑器
+.vscode/
+
+# 临时文件
+*.tmp
+*.bak
+.DS_Store
+
+# 数据 / 模型 / 图表产物（非代码，不入库）
+*.xlsx
+*.xls
+*.csv
+*.parquet
+*.feather
+*.h5
+*.hdf5
+*.pkl
+*.joblib
+*.pt
+*.pth
+*.png
+*.jpg
+*.jpeg
+*.svg
+*.gif
+*.webp
+events.out.tfevents.*
+*.jsonl
+
+# RL 实验产物
+archive/rl/rl_factor_results/
+archive/rl/rl_quick_test/
+archive/srcdt/基本面资料/
+
+# 大体积 JSON 数据/模型产物
+archive/web/web/keyword_sentiment_viewer/data.json
+archive/xgb/factor_cache_xgb/
