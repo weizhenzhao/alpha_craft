@@ -37,12 +37,10 @@ alpha_craft/
 │   ├── alphas_func.py                  #   Alpha191 数学原语（Log/Delta/Corr/Rank…）
 │   ├── industry_neutralize.py          #   行业 + log(市值) 中性化
 │   ├── regime_detector.py              #   规则法 regime 识别（牛/震荡/熊）
-│   ├── regime_hmm.py                    #   HMM 3 状态 regime 替代方案
-│   ├── regime_backtest.py               #   regime 感知参数回测框架
-│   ├── rolling_backtest.py              #   走查式滚动回测
+│   ├── regime_backtest.py              #   regime 感知参数回测框架
+│   ├── regime_grid_search.py           #   regime 窗口×阈值网格搜索
 │   ├── eval_holding_periods.py          #   多持有期 IC/IR 评估
-│   ├── yuanjun_strategy.py             #   "援军战法"形态选股回测
-│   └── ...                              #   其他 regime 实验 / 数据工具
+│   └── ...                              #   其他数据工具 / 研究因子实验
 │
 ├── tools/                              # ★ 编排层：步骤定义 / CLI / MCP Server
 │   ├── steps.py                        #   所有流水线步骤的单一真相源
@@ -346,8 +344,8 @@ python3 server.py --dist       # 从 dist/ 提供打包后的 bundle.js
 
 | 变量 | 必需 | 默认值 | 用途 |
 |------|------|--------|------|
-| `JQ_USER` | 是 | — | 聚宽账号 |
-| `JQ_PASSWORD` | 是 | — | 聚宽密码 |
+| `JQ_USER` | 是* | — | 聚宽账号（也可写在 `jq_credentials.local.env`） |
+| `JQ_PASSWORD` | 是* | — | 聚宽密码（也可写在 `jq_credentials.local.env`） |
 | `THS_REFRESH_TOKEN` | 否 | 内置 | 同花顺 iFinD refresh_token |
 | `JQ_LAST_DAYS` | 否 | `5` | 回看交易日数 |
 | `ALPHA_UNIVERSE` | 否 | `csi800` | 股票池：csi300/csi500/csi800/csi1000 |
@@ -357,7 +355,7 @@ python3 server.py --dist       # 从 dist/ 提供打包后的 bundle.js
 | `DASHSCOPE_API_KEY` | 否 | — | 云端 LLM 分析（analyze_api.py） |
 | `CURSOR_API_KEY` | 否 | — | 链式触发 Cursor agent 分析 |
 
-> **安全提示**：所有凭据已从代码中脱敏，请通过环境变量传入，切勿硬编码。
+> **安全提示**：所有凭据已从代码中脱敏。推荐复制 `jq_credentials.local.env.example` → `jq_credentials.local.env` 填写账号（该文件已 gitignore）；也可通过环境变量传入，切勿硬编码或提交入库。
 
 ---
 

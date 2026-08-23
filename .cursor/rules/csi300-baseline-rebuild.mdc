@@ -1,0 +1,33 @@
+---
+description: csi300 基线因子池（125 alpha / 135 列缓存）的完整重建命令与后续步骤
+globs: factor_gen/**
+alwaysApply: false
+---
+
+# csi300 基线缓存重建（125 alpha 基线池）
+
+csi300 生产基线是 125 个 alpha + 10 个辅助特征（成交量/换手率/PE/总市值/净利润/营业收入/净资产/个股动量_5d/个股动量_20d/指数残差b1，由 factor_train_raw 自动附加），共 135 列。辅助特征不写进 `--alpha-list`。
+
+## 初始训练（2017~2024）
+
+```bash
+export INDUSTRY_SOURCE=sw
+python3 factor_gen/factor_train_raw.py --alpha-dir alphas/csi300/2026 --universe csi300 --alpha-list alpha192,alpha114,alpha140,alpha046,alpha163,alpha171,alpha184,alpha041,alpha048,alpha026,alpha121,alpha168,alpha196,alpha111,alpha012,alpha008,alpha099,alpha025,alpha042,alpha166,alpha142,alpha120,alpha037,alpha054,alpha061,alpha185,alpha098,alpha002,alpha156,alpha004,alpha062,alpha006,alpha183,alpha035,alpha072,alpha038,alpha108,alpha086,alpha039,alpha033,alpha007,alpha170,alpha165,alpha005,alpha032,alpha164,alpha016,alpha091,alpha015,alpha064,alpha144,alpha087,alpha136,alpha113,alpha182,alpha154,alpha103,alpha125,alpha157,alpha105,alpha056,alpha073,alpha104,alpha130,alpha191,alpha123,alpha092,alpha181,alpha148,alpha141,alpha085,alpha077,alpha127,alpha115,alpha013,alpha076,alpha129,alpha186,alpha119,alpha101,alpha107,alpha180,alpha068,alpha169,alpha028,alpha151,alpha152,alpha179,alpha060,alpha146,alpha044,alpha074,alpha084,alpha155,alpha058,alpha094,alpha135,alpha131,alpha075,alpha132,alpha036,alpha177,alpha134,alpha116,alpha122,alpha010,alpha145,alpha176,alpha188,alpha069,alpha011,alpha021,alpha162,alpha043,alpha045,alpha200,alpha178,alpha022,alpha109,alpha198,alpha117,alpha159,alpha158,alpha124,alpha205,alpha208 --workers 4 --train-years 2017,2018,2019,2020,2021,2022,2023,2024 --train-before 2024-12-31
+```
+
+## 后续步骤（缺一不可，初始训练只到 2024-12-31）
+
+```bash
+# 1) 增量追加 2025-01-01 ~ 最新交易日
+python3 factor_gen/factor_cache_update.py --dates 2025-01-01,2026-08-14 --workers 4 --universe csi300
+# 2) 全量滚动重训
+python3 factor_gen/rolling_train.py --universe csi300 --all --start 2025-01-01 --workers 4 --model linear
+# 3) 预测
+python3 factor_gen/factor_predict.py --top 5 --start-date 2025-01-01 --end-date 2026-12-31 --vol-lambda 0 --future-days 1 --out data/predict_csi300_linear.csv --universe csi300
+```
+
+## 注意事项
+
+- `--alpha-dir` 必须与 `--universe` 同池：csi300 用 `alphas/csi300/2026`。csi1000 目录的因子值是按 csi1000 成分/口径算的，不能混用（已验证两个目录列集只有约 247 只股票重叠）。
+- 改因子池（增删 alpha）前先备份 `factor_cache_csi300/`（至少 `rolling_weights.json`、`alpha_expressions.json`、`factor_values.parquet`），否则无法回退对照。
+- 2026-08 曾加入 alpha206/alpha207 后剔除；剔除后需手动检查 `rolling_weights.json` 各 cohort 的 `model_feature_columns` 不再引用 `alpha_91/alpha_92`（旧的列号），残留时删掉该 cohort 后 `--force` 重训。

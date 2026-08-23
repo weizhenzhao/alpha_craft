@@ -1,0 +1,262 @@
+{
+ "buy-pressure": {
+  "file": "buy-pressure.png",
+  "how": "矢量簇(p8)",
+  "page": 8
+ },
+ "reversal-micro": {
+  "file": "reversal-micro.png",
+  "how": "位图",
+  "page": 3
+ },
+ "amplitude": {
+  "file": "amplitude.png",
+  "how": "位图",
+  "page": 6
+ },
+ "smart-money": {
+  "file": "smart-money.png",
+  "how": "位图",
+  "page": 5
+ },
+ "apm": {
+  "file": "apm.png",
+  "how": "位图",
+  "page": 6
+ },
+ "shadow": {
+  "file": "shadow.png",
+  "how": "位图",
+  "page": 5
+ },
+ "ma-conv": {
+  "file": "ma-conv.png",
+  "how": "矢量簇(p8)",
+  "page": 8
+ },
+ "mom-construct": {
+  "file": "mom-construct.png",
+  "how": "位图",
+  "page": 7
+ },
+ "mom-revisit": {
+  "file": "mom-revisit.png",
+  "how": "位图",
+  "page": 8
+ },
+ "team-coin": {
+  "file": "team-coin.png",
+  "how": "位图",
+  "page": 13
+ },
+ "idvol": {
+  "file": "idvol.png",
+  "how": "位图",
+  "page": 6
+ },
+ "cgo": {
+  "file": "cgo.png",
+  "how": "位图",
+  "page": 8
+ },
+ "str": {
+  "file": "str.png",
+  "how": "位图",
+  "page": 10
+ },
+ "hp-corr": {
+  "file": "hp-corr.png",
+  "how": "位图",
+  "page": 13
+ },
+ "factor-timing": {
+  "file": "factor-timing.png",
+  "how": "位图",
+  "page": 6
+ },
+ "industry-vp": {
+  "file": "industry-vp.png",
+  "how": "位图",
+  "page": 14
+ },
+ "gold-stock": {
+  "file": "gold-stock.png",
+  "how": "矢量簇(p8)",
+  "page": 8
+ },
+ "fund-alpha": {
+  "file": "fund-alpha.png",
+  "how": "矢量簇(p5)",
+  "page": 5
+ },
+ "fund-overweight": {
+  "file": "fund-overweight.png",
+  "how": "位图",
+  "page": 6
+ },
+ "lifecycle": {
+  "file": "lifecycle.png",
+  "how": "矢量簇(p14)",
+  "page": 14
+ },
+ "point-eff": {
+  "file": "point-eff.png",
+  "how": "位图",
+  "page": 8
+ },
+ "vol-res": {
+  "file": "vol-res.png",
+  "how": "位图",
+  "page": 11
+ },
+ "northbound": {
+  "file": "northbound.png",
+  "how": "位图",
+  "page": 5
+ },
+ "ta-framework": {
+  "file": "ta-framework.png",
+  "how": "位图",
+  "page": 5
+ },
+ "rsrs": {
+  "file": "rsrs.png",
+  "how": "位图",
+  "page": 13
+ },
+ "qrs": {
+  "file": "qrs.png",
+  "how": "矢量簇(p15)",
+  "page": 15
+ },
+ "low-lag": {
+  "file": "low-lag.png",
+  "how": "矢量簇(p15)",
+  "page": 15
+ },
+ "ma-channel": {
+  "file": "ma-channel.png",
+  "how": "位图",
+  "page": 4
+ },
+ "icu": {
+  "file": "icu.png",
+  "how": "位图",
+  "page": 5
+ },
+ "alligator": {
+  "file": "alligator.png",
+  "how": "位图",
+  "page": 12
+ },
+ "saucer": {
+  "file": "saucer.png",
+  "how": "位图",
+  "page": 5
+ },
+ "trend-def": {
+  "file": "trend-def.png",
+  "how": "位图",
+  "page": 7
+ },
+ "rs-vol": {
+  "file": "rs-vol.png",
+  "how": "位图",
+  "page": 3
+ },
+ "csvc": {
+  "file": "csvc.png",
+  "how": "位图",
+  "page": 10
+ },
+ "nhnl": {
+  "file": "nhnl.png",
+  "how": "位图",
+  "page": 4
+ },
+ "cck": {
+  "file": "cck.png",
+  "how": "位图",
+  "page": 14
+ },
+ "diffusion": {
+  "file": "diffusion.png",
+  "how": "位图",
+  "page": 9
+ },
+ "feat-dist2": {
+  "file": "feat-dist2.png",
+  "how": "位图",
+  "page": 10
+ },
+ "tsharpe": {
+  "file": "tsharpe.png",
+  "how": "矢量簇(p3)",
+  "page": 3
+ },
+ "hht": {
+  "file": "hht.png",
+  "how": "矢量簇(p5)",
+  "page": 5
+ },
+ "trader-co": {
+  "file": "trader-co.png",
+  "how": "位图",
+  "page": 8
+ },
+ "etf-idm": {
+  "file": "etf-idm.png",
+  "how": "矢量簇(p11)",
+  "page": 11
+ },
+ "high-moment": {
+  "file": "high-moment.png",
+  "how": "矢量簇(p13)",
+  "page": 13
+ },
+ "wavelet": {
+  "file": "wavelet.png",
+  "how": "位图",
+  "page": 9
+ },
+ "rober": {
+  "file": "rober.png",
+  "how": "位图",
+  "page": 9
+ },
+ "ffscore": {
+  "file": "ffscore.png",
+  "how": "位图",
+  "page": 6
+ },
+ "de-opt": {
+  "file": "de-opt.png",
+  "how": "位图",
+  "page": 4
+ },
+ "mlt-tsmom": {
+  "file": "mlt-tsmom.png",
+  "how": "位图",
+  "page": 6
+ },
+ "idx-enhance": {
+  "file": "idx-enhance.png",
+  "how": "位图重试",
+  "page": 4
+ },
+ "sentiment": {
+  "file": "sentiment.png",
+  "how": "矢量簇(p6)重试",
+  "page": 6
+ },
+ "feat-dist": {
+  "file": "feat-dist.png",
+  "how": "位图重试",
+  "page": 6
+ },
+ "cvix": {
+  "file": "cvix.png",
+  "how": "矢量簇(p18)重试",
+  "page": 18
+ }
+}
