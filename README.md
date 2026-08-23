@@ -37,8 +37,6 @@ alpha_craft/
 │   ├── alphas_func.py                  #   Alpha191 数学原语（Log/Delta/Corr/Rank…）
 │   ├── industry_neutralize.py          #   行业 + log(市值) 中性化
 │   ├── regime_detector.py              #   规则法 regime 识别（牛/震荡/熊）
-│   ├── regime_backtest.py              #   regime 感知参数回测框架
-│   ├── regime_grid_search.py           #   regime 窗口×阈值网格搜索
 │   ├── eval_holding_periods.py          #   多持有期 IC/IR 评估
 │   └── ...                              #   其他数据工具 / 研究因子实验
 │

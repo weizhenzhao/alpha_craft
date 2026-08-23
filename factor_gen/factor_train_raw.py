@@ -232,16 +232,6 @@ try:
 except ImportError:
     from factor_predict import load_unbuyable_stocks
 
-try:
-    from .apb_alpha import APB_EXPRESSION, compute_apb_alpha, merge_apb_values
-except ImportError:
-    from apb_alpha import APB_EXPRESSION, compute_apb_alpha, merge_apb_values
-
-try:
-    from .amp_alpha import AMP_EXPRESSION, compute_amp_alpha, merge_amp_values
-except ImportError:
-    from amp_alpha import AMP_EXPRESSION, compute_amp_alpha, merge_amp_values
-
 # 1.4826 使 MAD 与正态分布标准差等价（σ ≈ 1.4826 × MAD）
 MAD_SCALE = 1.4826
 
@@ -863,59 +853,8 @@ def add_apb_research_factor(
     valid_exprs: list,
     df_work: pd.DataFrame,
 ) -> tuple[pd.DataFrame, list]:
-    """Append APB after the current feature chain without renumbering old columns."""
-    next_idx = max([i for i, _ in valid_exprs], default=-1) + 1
-    if any(expr == APB_EXPRESSION for _, expr in valid_exprs):
-        return X, valid_exprs
-
-    apb_rows = compute_apb_alpha(df)
-    values = merge_apb_values(df, apb_rows)
-    if values.isna().all():
-        raise ValueError("APB 全部为 NaN，请检查行情价格和成交量字段")
-
-    X = X.copy()
-    col = f"alpha_{next_idx}"
-    X[col] = values.values
-    # APB was validated without MAD. It is still neutralized by industry and log mcap,
-    # exactly like the research experiment.
-    work = df_work.loc[df.index].copy()
-    work["_apb"] = values.values
-    neutralized = neutralize_by_industry_and_mcap(
-        work, "_apb", "行业类型", "总市值(万元)", "dt"
-    )
-    X[col] = neutralized.values
-    return X, valid_exprs + [(next_idx, APB_EXPRESSION)]
-
-
-def add_amp_research_factor(
-    df: pd.DataFrame,
-    X: pd.DataFrame,
-    valid_exprs: list,
-    df_work: pd.DataFrame,
-) -> tuple[pd.DataFrame, list]:
-    """Append AMP after APB without renumbering old columns."""
-    if not any(expr == APB_EXPRESSION for _, expr in valid_exprs):
-        raise ValueError("AMP 必须与 APB 同时启用（请先追加 --apb）")
-    next_idx = max([i for i, _ in valid_exprs], default=-1) + 1
-    if any(expr == AMP_EXPRESSION for _, expr in valid_exprs):
-        return X, valid_exprs
-
-    amp_rows = compute_amp_alpha(df)
-    values = merge_amp_values(df, amp_rows)
-    if values.isna().all():
-        raise ValueError("AMP 全部为 NaN，请检查行情价格、涨跌幅、成交量和换手率字段")
-
-    X = X.copy()
-    col = f"alpha_{next_idx}"
-    X[col] = values.values
-    # Match the validated research experiment: neutralize, but do not MAD-clip.
-    work = df_work.loc[df.index].copy()
-    work["_amp"] = values.values
-    neutralized = neutralize_by_industry_and_mcap(
-        work, "_amp", "行业类型", "总市值(万元)", "dt"
-    )
-    X[col] = neutralized.values
-    return X, valid_exprs + [(next_idx, AMP_EXPRESSION)]
+    """已废弃：alpha208/APB 现由 Alpha_old/alphas191.py 计算并经 CSV 加载。"""
+    raise NotImplementedError("alpha208 走 alphas191 CSV 路径，--apb 内联路径已移除")
 
 
 def load_expr_list_from_cache(cache_dir: str) -> list:
@@ -1062,16 +1001,6 @@ def main():
         '--no-index-beta-feature',
         action='store_true',
         help='不估计指数 beta、不加入 指数残差b1 特征（与 --index-residual 互斥时优先跳过 beta）',
-    )
-    parser.add_argument(
-        '--apb',
-        action='store_true',
-        help='追加 APB_5d_mean20 到当前特征链末尾（影子训练用，不重排旧特征）',
-    )
-    parser.add_argument(
-        '--amp',
-        action='store_true',
-        help='追加 AMP_IDEAL_20_LAM6 到 APB 之后的特征链末尾（需同时启用 --apb）',
     )
     parser.add_argument('--index-excel', type=str, default=None, help='指数日频数据（默认 jq csi800_jq_index_daily.csv）')
     parser.add_argument(
@@ -1243,18 +1172,6 @@ def main():
             betas_df = pd.read_csv(betas_path, encoding='utf-8-sig')
             X_full, valid_exprs = add_index_beta_factors(df_full, X_full, valid_exprs, betas_df)
             print(f"  已加入指数回归系数因子: {list(INDEX_BETA_EXPR_NAMES)}（训练集全样本标准化）")
-    if args.apb:
-        X_full, valid_exprs = add_apb_research_factor(
-            df_full, X_full, valid_exprs, df_work
-        )
-        apb_idx = next(i for i, expr in valid_exprs if expr == APB_EXPRESSION)
-        print(f"  已加入 {APB_EXPRESSION}: alpha_{apb_idx}（行业+市值中性化，不做 MAD）")
-    if args.amp:
-        X_full, valid_exprs = add_amp_research_factor(
-            df_full, X_full, valid_exprs, df_work
-        )
-        amp_idx = next(i for i, expr in valid_exprs if expr == AMP_EXPRESSION)
-        print(f"  已加入 {AMP_EXPRESSION}: alpha_{amp_idx}（行业+市值中性化，不做 MAD）")
     df_full['行业类型'] = df_work['行业类型'].astype(str).values
 
     try:

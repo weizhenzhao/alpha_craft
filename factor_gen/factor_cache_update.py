@@ -38,8 +38,6 @@ import pandas as pd
 try:
     from factor_gen.factor_calculate import compute_future_return, load_and_prepare_data
     from factor_gen.factor_predict import _get_factor_values_path
-    from factor_gen.apb_alpha import APB_EXPRESSION, compute_apb_alpha, merge_apb_values
-    from factor_gen.amp_alpha import AMP_EXPRESSION, compute_amp_alpha, merge_amp_values
     from factor_gen.factor_train_raw import (
         FACTOR_CACHE_DIR,
         _clip_X_by_mad,
@@ -56,8 +54,6 @@ try:
 except ImportError:
     from factor_calculate import compute_future_return, load_and_prepare_data
     from factor_predict import _get_factor_values_path
-    from apb_alpha import APB_EXPRESSION, compute_apb_alpha, merge_apb_values
-    from amp_alpha import AMP_EXPRESSION, compute_amp_alpha, merge_amp_values
     from factor_train_raw import (
         FACTOR_CACHE_DIR,
         _clip_X_by_mad,
@@ -385,39 +381,11 @@ def build_processed_features(
     else:
         print(f"  警告: 未找到 {betas_path}，跳过指数残差 b1 特征")
 
-    custom_expected = [
-        (idx, expr)
-        for idx, expr in valid_exprs
-        if expr in {APB_EXPRESSION, AMP_EXPRESSION}
-    ]
-    custom_missing = [item for item in custom_expected if item not in expr_records]
-    if len(expr_records) + len(custom_missing) != len(valid_exprs):
+    if len(expr_records) != len(valid_exprs):
         raise ValueError(
-            f"特征列数 {len(expr_records) + len(custom_missing)} 与 "
-            f"alpha_expressions.json ({len(valid_exprs)}) 不一致；"
-            f"仅支持长回看补充 {APB_EXPRESSION} 和 {AMP_EXPRESSION}"
+            f"特征列数 {len(expr_records)} 与 "
+            f"alpha_expressions.json ({len(valid_exprs)}) 不一致"
         )
-    if custom_missing:
-        if df_history is None:
-            raise ValueError("自定义研究因子增量更新需要传入目标日之前的历史行情")
-        calculators = {
-            APB_EXPRESSION: (compute_apb_alpha, merge_apb_values),
-            AMP_EXPRESSION: (compute_amp_alpha, merge_amp_values),
-        }
-        target_dates = sorted(set(pd.to_datetime(df['dt']).dt.normalize()))
-        for alpha_idx, expression in custom_missing:
-            compute_values, merge_values = calculators[expression]
-            rows = compute_values(df_history, target_dates=target_dates)
-            values = merge_values(df, rows)
-            work = df_work.loc[df.index].copy()
-            work['_custom_research_value'] = values.values
-            neutralized = neutralize_by_industry_and_mcap(
-                work, '_custom_research_value', '行业类型', '总市值(万元)', 'dt'
-            )
-            X = X.copy()
-            X[f'alpha_{alpha_idx}'] = neutralized.values
-            expr_records.append((alpha_idx, expression))
-            print(f"  已用长回看窗口计算 {expression} → alpha_{alpha_idx}")
 
     if len(expr_records) != len(valid_exprs):
         raise ValueError(
