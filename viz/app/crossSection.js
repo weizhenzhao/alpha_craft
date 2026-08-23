@@ -5,10 +5,10 @@
 /** @typedef {import('./types.js').QuintileRow} QuintileRow */
 import {state} from "./state.js";
 import {api} from "./api.js";
-import {FAM_ORDER, LAYOUT} from "./constants.js";
+import {LAYOUT, UP_COLOR, DOWN_COLOR} from "./constants.js";
 import {
   html, raw, fmtN, fmtPctRaw, pillClass, groupByFamily,
-  signClass, signedPct,
+  signClass, signedPct, famLabel, familyOrder,
 } from "./utils.js";
 import {showStockModal} from "./stockModal.js";
 import {renderCrossSectionShap} from "./crossSectionShap.js";
@@ -31,12 +31,11 @@ export function buildCrossSectionFactorSelect(healthySet) {
   const g = groupByFamily(state.factors);
   const useSet = healthySet && healthySet.size > 0;
   let first = null;
-  for (const fam of FAM_ORDER) {
-    if (!g[fam]) continue;
+  for (const fam of familyOrder(g)) {
     const fs = useSet ? g[fam].filter((f) => healthySet.has(f.name)) : g[fam];
     if (!fs.length) continue;
     const og = document.createElement("optgroup");
-    og.label = fam;
+    og.label = famLabel(fam);
     for (const f of fs) {
       const o = document.createElement("option");
       o.value = f.name;
@@ -82,10 +81,16 @@ export async function refreshCrossSectionFactors() {
 // ---- 日期下拉 ----
 /** 加载当前股票池的可用交易日，按月分组倒序填充日期下拉。 */
 export async function loadCrossSectionDates() {
-  const dates = await api.dates(state.index);
   const sel = document.getElementById("crossSectionDate");
   const cur = sel.value;
   sel.innerHTML = "";
+  let dates = [];
+  try {
+    const d = await api.dates(state.index);
+    dates = Array.isArray(d) ? d : [];
+  } catch (e) {
+    console.error("loadCrossSectionDates", e);
+  }
   const byMonth = {};
   for (const x of dates) {
     const m = x.date.slice(0, 7);
@@ -183,7 +188,7 @@ function renderQuintile(quintile, noReturn) {
   el.innerHTML = "";
   const x = quintile.map((q) => `${q.group} (${q.count}只)`);
   const y = quintile.map((q) => q.mean_ret_pct);
-  const colors = y.map((v) => (v >= 0 ? "#7ee787" : "#ff7b72"));
+  const colors = y.map((v) => (v >= 0 ? UP_COLOR : DOWN_COLOR));
   const trace = {
     type: "bar", x, y, marker: {color: colors},
     text: y.map((v) => (v >= 0 ? "+" : "") + v.toFixed(3) + "%"),

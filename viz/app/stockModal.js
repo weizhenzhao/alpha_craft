@@ -2,7 +2,7 @@
 /** @typedef {import('./types.js').KlineData} KlineData */
 import {state} from "./state.js";
 import {api} from "./api.js";
-import {LAYOUT, UP_COLOR, DOWN_COLOR} from "./constants.js";
+import {LAYOUT, UP_COLOR, DOWN_COLOR, UP_FILL, DOWN_FILL} from "./constants.js";
 import {escapeHtml, signedPct, signClass} from "./utils.js";
 
 let modalState = {code: null, name: null, days: 120};
@@ -71,15 +71,16 @@ function buildTraces(d) {
   const candle = {
     type: "candlestick", x, open: kl.map((k) => k.open), high: kl.map((k) => k.high),
     low: kl.map((k) => k.low), close: kl.map((k) => k.close), name: "K线",
-    increasing: {line: {color: UP_COLOR}}, decreasing: {line: {color: DOWN_COLOR}},
+    increasing: {line: {color: UP_COLOR}, fillcolor: UP_COLOR},
+    decreasing: {line: {color: DOWN_COLOR}, fillcolor: DOWN_COLOR},
     xaxis: "x", yaxis: "y",
   };
-  const volColors = kl.map((k) => (k.pct >= 0 ? "rgba(22,163,74,.55)" : "rgba(220,38,38,.55)"));
+  const volColors = kl.map((k) => (k.pct >= 0 ? UP_FILL : DOWN_FILL));
   const vol = {
     type: "bar", x, y: kl.map((k) => k.vol), marker: {color: volColors},
     name: "成交量(万股)", xaxis: "x", yaxis: "y2", showlegend: false,
   };
-  const barColors = mc.map((m) => (m.bar >= 0 ? "rgba(22,163,74,.6)" : "rgba(220,38,38,.6)"));
+  const barColors = mc.map((m) => (m.bar >= 0 ? UP_FILL : DOWN_FILL));
   const macdBar = {
     type: "bar", x, y: mc.map((m) => m.bar), marker: {color: barColors},
     name: "MACD柱", xaxis: "x", yaxis: "y3", showlegend: false,

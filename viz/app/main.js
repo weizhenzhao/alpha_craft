@@ -87,9 +87,17 @@ function pageFromHash() {
 function jumpToCrossSection(name) {
   const sel = document.getElementById("crossSectionFactor");
   if (!sel) return;
-  let exists = false;
-  for (const o of sel.options) if (o.value === name) { exists = true; break; }
-  if (!exists) return;
+  const has = () => [...sel.options].some((o) => o.value === name);
+  // 下拉默认只显示当前 healthy 因子；跳转的因子可能不在其中 → 回退为全量列表
+  if (!has()) {
+    buildCrossSectionFactorSelect(null);
+    const badge = document.getElementById("crossSectionHealthyBadge");
+    if (badge) {
+      badge.className = "pill warn";
+      badge.textContent = "已切换为全部因子（该因子不在当前 healthy 列表）";
+    }
+  }
+  if (!has()) return;
   sel.value = name;
   switchPage("cross-section");
   document.getElementById("pageCrossSection").scrollIntoView({behavior: "smooth", block: "start"});

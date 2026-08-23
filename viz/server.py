@@ -52,9 +52,19 @@ ALPHA_LIST = (
     "alpha044,alpha074,alpha084,alpha155,alpha058,alpha094,alpha135,alpha131,alpha075,"
     "alpha132,alpha036,alpha177,alpha134,alpha116,alpha122,alpha010,alpha145,alpha176,"
     "alpha188,alpha069,alpha011,alpha021,alpha162,alpha043,alpha045,alpha200,alpha178,"
-    "alpha022,alpha109,alpha198,alpha117,alpha159,alpha158,alpha124,alpha205"
+    "alpha022,alpha109,alpha198,alpha117,alpha159,alpha158,alpha124,alpha205,alpha208"
 )
-_PY = os.environ.get("ALPHA_CRAFT_PYTHON", "/root/miniconda3/bin/python3")
+def _resolve_python() -> str:
+    env_py = os.environ.get("ALPHA_CRAFT_PYTHON")
+    if env_py and os.path.isfile(env_py):
+        return env_py
+    default = "/root/miniconda3/bin/python3"
+    if os.path.isfile(default):
+        return default
+    return sys.executable
+
+
+_PY = _resolve_python()
 
 
 def get_names():
@@ -96,10 +106,15 @@ def get_parquet(index):
 
 
 def get_factors():
+    """读 viz/data/factors.json；文件更新后自动重载（mtime 变化）。"""
     global _FACTORS
-    if _FACTORS is None:
-        _FACTORS = json.load(open(os.path.join(DATA_DIR, "factors.json")))
-    return _FACTORS
+    path = os.path.join(DATA_DIR, "factors.json")
+    mtime = os.path.getmtime(path) if os.path.exists(path) else None
+    cached = _FACTORS if isinstance(_FACTORS, dict) else None
+    if cached is None or cached.get("mtime") != mtime:
+        data = json.load(open(path, encoding="utf-8"))
+        _FACTORS = {"data": data, "mtime": mtime}
+    return _FACTORS["data"]
 
 
 def get_summary():
@@ -214,14 +229,50 @@ def api_dates(index):
     return out
 
 
-def get_rolling(index):
-    """读取 factor_cache_<index>/rolling_weights.json，返回各 cohort 的入选因子及筛选 IC。
-    映射 alpha_NN -> 展示名(name) + 主族(family)。"""
-    path = os.path.join(ROOT, f"factor_cache_{index}", "rolling_weights.json")
+def _rolling_json_path(index, model=None):
+    cache = os.path.join(ROOT, f"factor_cache_{index}")
+    lin = os.path.join(cache, "rolling_weights.json")
+    xgb = os.path.join(cache, "rolling_weights_xgb.json")
+    if model == "xgb":
+        return xgb
+    if model == "linear":
+        return lin
+    return lin if os.path.exists(lin) else xgb
+
+
+def _load_rolling(index, model=None):
+    path = _rolling_json_path(index, model)
     if not os.path.exists(path):
+        return None, path
+    return json.load(open(path)), path
+
+
+def _standardize_cohort_X(sub, cols, gscale):
+    X = sub[cols].astype(float).copy()
+    X = X.replace([np.inf, -np.inf], np.nan)
+    for c in cols:
+        if c in gscale:
+            m = float(gscale[c]["mean"]); s = float(gscale[c]["std"])
+            if not np.isfinite(s) or s == 0:
+                s = 1.0
+            X[c] = (X[c] - m) / s
+    daily_cols = [c for c in cols if c not in gscale]
+    if daily_cols:
+        m = X[daily_cols].mean(axis=0).values
+        s = X[daily_cols].std(axis=0, ddof=1).values
+        m = np.where(np.isfinite(m), m, 0.0)
+        s = np.where(np.isfinite(s) & (s != 0), s, 1.0)
+        s = np.clip(s, 1e-12, 1e10)
+        X[daily_cols] = (X[daily_cols].values - m) / s
+    return X.fillna(0).clip(-5.0, 5.0)
+
+
+def get_rolling(index, model=None):
+    """读取 rolling_weights.json（或 rolling_weights_xgb.json），返回各 cohort 的入选因子及筛选 IC。
+    映射 alpha_NN -> 展示名(name) + 主族(family)。"""
+    rw, path = _load_rolling(index, model)
+    if rw is None:
         return {"error": "no rolling_weights.json", "path": path}
-    rw = json.load(open(path))
-    # col -> {name, family}
     col_map = {f["col"]: f for f in get_factors()}
     cohorts = []
     for c in rw.get("cohorts", []):
@@ -238,8 +289,19 @@ def get_rolling(index):
             "intercept": c.get("intercept"),
             "selected": sel,
         })
-    return {"index": index, "ic_threshold": 0.02, "screen_window": 60, "train_window": 250,
+    cohorts_raw = rw.get("cohorts") or []
+    train_win = rw.get("train_win") or rw.get("train_window")
+    if not train_win and cohorts_raw:
+        train_win = cohorts_raw[0].get("train_win")
+    screen_win = rw.get("screen_win") or rw.get("screen_window") or rw.get("life_win")
+    if not screen_win and cohorts_raw:
+        screen_win = cohorts_raw[0].get("screen_win")
+    model_type = rw.get("model_type") or (cohorts_raw[0].get("model_type") if cohorts_raw else "linear")
+    return {"index": index, "ic_threshold": 0.02,
+            "screen_window": int(screen_win or 60),
+            "train_window": int(train_win or 250),
             "screen_mode": rw.get("screen_mode", "ic"),
+            "model_type": model_type or "linear",
             "life_win": rw.get("life_win", 60), "life_kthr": rw.get("life_kthr", 1.5), "life_dur": rw.get("life_dur", 20),
             "cohorts": cohorts}
 
@@ -283,14 +345,13 @@ def _compute_life_status(ser, win, k_thr, dur_days, baseline_win=250):
 
 
 _LIFE_STATUS = {}
-def get_healthy_factors(index, hold_date):
+def get_healthy_factors(index, hold_date, model=None):
     """持仓日 H -> 离 H 最近的模型训练日(active cohort_date <= H) -> 该 cohort 训练时入选的因子。
     这些因子就是训练时按生命周期筛出的 healthy 因子（unknown 回退 |IC|>0.02），
     与 SHAP 归因卡片使用的 cohort 完全一致，避免用信号日状态导致的错配。"""
-    rw_path = os.path.join(ROOT, f"factor_cache_{index}", "rolling_weights.json")
-    if not os.path.exists(rw_path):
-        return {"error": "no rolling_weights.json", "index": index}
-    rw = json.load(open(rw_path))
+    rw, path = _load_rolling(index, model)
+    if rw is None:
+        return {"error": "no rolling_weights.json", "index": index, "path": path}
     cohorts = sorted(rw.get("cohorts", []), key=lambda c: c["cohort_date"])
     H = pd.Timestamp(hold_date)
     cohort = None
@@ -328,14 +389,14 @@ _FACTOR_MEANING = {
 }
 
 
-def get_shap(index, hold_date):
-    """持仓日 H -> 信号日 H-1 -> active cohort -> 线性 SHAP 归因。
-    SHAP_j(s) = coef_j * (x_std_j(s) - day_mean_j)，ΣSHAP = pred - baseline（精确恒等）。
+def get_shap(index, hold_date, model=None):
+    """持仓日 H -> 信号日 H-1 -> active cohort -> SHAP 归因。
+    线性: SHAP_j(s) = coef_j * (x_std_j(s) - day_mean_j)。
+    XGB: TreeSHAP（pred_contribs），最后一列为 bias。
     返回当天持仓每只股票的局部归因：贡献最大 / 第二大 / 第三大因子。"""
-    rw_path = os.path.join(ROOT, f"factor_cache_{index}", "rolling_weights.json")
-    if not os.path.exists(rw_path):
-        return {"error": "no rolling_weights.json"}
-    rw = json.load(open(rw_path))
+    rw, path = _load_rolling(index, model)
+    if rw is None:
+        return {"error": "no rolling_weights.json", "path": path}
     cohorts = sorted(rw.get("cohorts", []), key=lambda c: c["cohort_date"])
     df = get_parquet(index)
     dates = sorted(df["dt"].unique())
@@ -346,7 +407,6 @@ def get_shap(index, hold_date):
         else: break
     if sig is None:
         return {"error": "no signal day before hold date", "hold_date": hold_date}
-    # active cohort = 最近 cohort_date <= sig
     cohort = None
     for c in cohorts:
         if pd.Timestamp(c["cohort_date"]) <= sig:
@@ -355,38 +415,43 @@ def get_shap(index, hold_date):
             break
     if cohort is None:
         return {"error": "no active cohort for signal date", "signal_date": str(sig.date())}
-    coef = np.asarray(cohort["coef"], dtype=float)
-    intercept = float(cohort["intercept"])
     cols = list(cohort["model_feature_columns"])
     gscale = cohort.get("global_scale_columns") or {}
-    if len(coef) != len(cols):
-        return {"error": "coef/cols length mismatch"}
     sub = df[df["dt"] == sig].copy()
     if len(sub) == 0:
         return {"error": "no factor data for signal date", "signal_date": str(sig.date())}
-    # 标准化（镜像 build_linear_predictor prepare：daily_cross_section）
-    X = sub[cols].astype(float).copy()
-    X = X.replace([np.inf, -np.inf], np.nan)
-    for c in cols:
-        if c in gscale:
-            m = float(gscale[c]["mean"]); s = float(gscale[c]["std"])
-            if not np.isfinite(s) or s == 0:
-                s = 1.0
-            X[c] = (X[c] - m) / s
-    daily_cols = [c for c in cols if c not in gscale]
-    if daily_cols:
-        m = X[daily_cols].mean(axis=0).values
-        s = X[daily_cols].std(axis=0, ddof=1).values
-        m = np.where(np.isfinite(m), m, 0.0)
-        s = np.where(np.isfinite(s) & (s != 0), s, 1.0)
-        s = np.clip(s, 1e-12, 1e10)
-        X[daily_cols] = (X[daily_cols].values - m) / s
-    X = X.fillna(0).clip(-5.0, 5.0)
+    X = _standardize_cohort_X(sub, cols, gscale)
     Xa = X.values
-    day_mean = Xa.mean(axis=0)
-    shap = (Xa - day_mean) * coef           # (n, n_feat) 线性 SHAP
-    pred = intercept + Xa @ coef            # 全市场 raw pred
-    baseline = float(intercept + day_mean @ coef)
+    is_xgb = (rw.get("model_type") == "xgb") or (cohort.get("model_type") == "xgb") or not cohort.get("coef")
+    if is_xgb:
+        rel = cohort.get("model_file")
+        if not rel:
+            return {"error": "xgb cohort missing model_file"}
+        booster_path = rel if os.path.isabs(rel) else os.path.join(ROOT, f"factor_cache_{index}", rel)
+        if not os.path.exists(booster_path):
+            return {"error": f"xgb booster missing: {booster_path}"}
+        try:
+            import xgboost as xgb
+        except ImportError:
+            return {"error": "xgboost not installed"}
+        booster = xgb.Booster()
+        booster.load_model(booster_path)
+        booster.set_param({"nthread": 1})
+        dmat = xgb.DMatrix(Xa, feature_names=cols)
+        contrib = booster.predict(dmat, pred_contribs=True)
+        shap = contrib[:, :-1]
+        pred = contrib.sum(axis=1)
+        intercept = float(np.mean(contrib[:, -1]))
+        baseline = intercept
+    else:
+        coef = np.asarray(cohort["coef"], dtype=float)
+        intercept = float(cohort["intercept"])
+        if len(coef) != len(cols):
+            return {"error": "coef/cols length mismatch"}
+        day_mean = Xa.mean(axis=0)
+        shap = (Xa - day_mean) * coef
+        pred = intercept + Xa @ coef
+        baseline = float(intercept + day_mean @ coef)
     fam_map = {f["col"]: f["family"] for f in get_factors()}
     name_map = {f["col"]: f["name"] for f in get_factors()}
     names = get_names()
@@ -461,7 +526,8 @@ def get_shap(index, hold_date):
     return {"index": index, "hold_date": hold_date, "signal_date": str(sig.date()),
             "cohort_date": cohort["cohort_date"], "n_stocks": int(len(sub)),
             "intercept": intercept, "baseline": round(baseline, 6),
-            "n_factors": len(cols), "picks": picks}
+            "n_factors": len(cols), "model_type": "xgb" if is_xgb else "linear",
+            "picks": picks}
 
 
 _KLINE_CACHE = {}
@@ -523,11 +589,13 @@ def get_model_picks(index, date):
     path = os.path.join(ROOT, "data", "predict", fname)
     if not os.path.exists(path):
         return {"error": "no predict file", "path": path}
-    if index not in _PRED_CACHE:
+    mtime = os.path.getmtime(path)
+    cached = _PRED_CACHE.get(index)
+    if cached is None or cached.get("mtime") != mtime:
         df = pd.read_csv(path)
         df["dt"] = pd.to_datetime(df["dt"])
-        _PRED_CACHE[index] = df
-    df = _PRED_CACHE[index]
+        _PRED_CACHE[index] = {"df": df, "mtime": mtime}
+    df = _PRED_CACHE[index]["df"]
     D = pd.Timestamp(date)
     dates = sorted(df["dt"].unique())
     # 信号日 = 当日 D 的前一交易日（< D 的最大日期）
@@ -541,6 +609,9 @@ def get_model_picks(index, date):
         return {"error": "no prior signal date", "date": date}
     sub = df[df["dt"] == sig].copy()
     sub = sub.sort_values("predicted_future_return", ascending=False).head(5)
+    # 收益列兼容: --future-days 1 生成 第二天真实收益率, >1 生成 未来N日真实收益率
+    ret_col = "第二天真实收益率" if "第二天真实收益率" in df.columns else next(
+        (c for c in df.columns if str(c).endswith("日真实收益率")), None)
     picks = []
     for _, r in sub.iterrows():
         picks.append({
@@ -548,13 +619,13 @@ def get_model_picks(index, date):
             "name": str(r.get("股票名称", "")),
             "industry": None if pd.isna(r.get("行业类型")) else str(r.get("行业类型")),
             "pred": None if pd.isna(r["predicted_future_return"]) else round(float(r["predicted_future_return"]) * 100, 3),
-            "ret": None if pd.isna(r["第二天真实收益率"]) else round(float(r["第二天真实收益率"]) * 100, 3),
+            "ret": None if (ret_col is None or pd.isna(r[ret_col])) else round(float(r[ret_col]) * 100, 3),
             "mcap": None if pd.isna(r.get("总市值(万元)")) else round(float(r.get("总市值(万元)")), 0),
         })
     rets = [p["ret"] for p in picks if p["ret"] is not None]
     port_ret = round(sum(rets) / len(rets), 3) if rets else None
     return {"index": index, "hold_date": str(D.date()), "signal_date": str(sig.date()),
-            "n": len(picks), "portfolio_ret": port_ret, "picks": picks}
+            "ret_col": ret_col, "n": len(picks), "portfolio_ret": port_ret, "picks": picks}
 
 
 # ---------------------------------------------------------------------------
@@ -570,13 +641,55 @@ _UPDATE_JOB = {
 
 
 def _jq_env() -> dict:
-    """继承当前 env + JQ 凭据（与 tools/steps.py 相同的 fallback）。"""
+    """继承当前 env + JQ 凭据（读 jq_credentials.local.env，环境变量优先）。"""
+    sys.path.insert(0, os.path.join(ROOT, "data_daily"))
+    try:
+        from jq_common import load_jq_credentials  # noqa: E402
+        load_jq_credentials()
+    except Exception:
+        pass
     env = os.environ.copy()
     env["JQ_USER"] = env.get("JQ_USER", "")
     env["JQ_PASSWORD"] = env.get("JQ_PASSWORD", "")
-    env["PATH"] = "/root/miniconda3/bin:" + env.get("PATH", "")
+    py_bin = os.path.dirname(os.path.abspath(_PY))
+    env["PATH"] = py_bin + os.pathsep + env.get("PATH", "")
     env["INDUSTRY_SOURCE"] = env.get("INDUSTRY_SOURCE", "sw")
     return env
+
+
+def _pipeline_log(msg: str) -> None:
+    """流水线日志：打到运行 server.py 的终端，并写入 _UPDATE_JOB 供前端轮询。"""
+    line = f"[update {datetime.datetime.now().strftime('%H:%M:%S')}] {msg}"
+    sys.stderr.write(line + "\n")
+    sys.stderr.flush()
+    with _UPDATE_LOCK:
+        _UPDATE_JOB["log"].append(line)
+
+
+def _run_update_step(name: str, cmd: list, cwd: str, env: dict) -> int:
+    """跑一步并实时把 stdout/stderr 打到终端（不再 capture 吞掉）。"""
+    _pipeline_log(f"{name} 开始")
+    _pipeline_log(f"  cmd={' '.join(cmd)}")
+    _pipeline_log(f"  cwd={cwd}")
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+        )
+    except Exception as e:  # noqa: BLE001
+        _pipeline_log(f"{name} 启动失败: {e}")
+        return -1
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        text = raw.rstrip("\n")
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
+        with _UPDATE_LOCK:
+            _UPDATE_JOB["log"].append(text)
+    rc = proc.wait()
+    _pipeline_log(f"{name} exit={rc}")
+    return rc
 
 
 def _update_pipeline(index: str):
@@ -589,8 +702,8 @@ def _update_pipeline(index: str):
         ("2/7 拉取指数行情", [_PY, "data_daily/jq_index_daily.py", "--append"] + dargs + ["--universe", index], ROOT, _jq_env()),
         ("3/7 拉取基本面", [_PY, "data_daily/jq_stock_fundamentals.py"] + dargs + ["--universe", index], ROOT, _jq_env()),
         ("4/7 合并 panel", [_PY, "data_daily/jq_stock_daily.py", "--source", "jq-daily", "--append"] + dargs + ["--universe", index], ROOT, _jq_env()),
-        ("5/7 增量计算 alpha191", [_PY, "run_alphas191_incremental.py", "--workers", "8", "--alpha", ALPHA_LIST, "--universe", index], fg, _jq_env()),
-        ("6/7 更新因子缓存", [_PY, "factor_cache_update.py", "--dates", "latest", "--workers", "8", "--universe", index], fg, _jq_env()),
+        ("5/7 增量计算 alpha191", [_PY, "run_alphas191_incremental.py", "--workers", "4", "--alpha", ALPHA_LIST, "--universe", index], fg, _jq_env()),
+        ("6/7 更新因子缓存", [_PY, "factor_cache_update.py", "--dates", "latest", "--workers", "4", "--universe", index], fg, _jq_env()),
         ("7/7 收益预测", [_PY, "factor_predict.py", "--top", "5", "--start-date", "2025-01-01", "--end-date", "2026-12-31", "--vol-lambda", "0", "--future-days", "1", "--universe", index, "--out", f"data/predict/predict_{index}_linear.csv"], fg, _jq_env()),
     ]
     with _UPDATE_LOCK:
@@ -600,27 +713,20 @@ def _update_pipeline(index: str):
             "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "finished_at": None,
         })
+    _pipeline_log(f"开始更新 {index}  python={_PY}")
     for i, (name, cmd, cwd, env) in enumerate(steps):
         with _UPDATE_LOCK:
             _UPDATE_JOB["step"] = name
             _UPDATE_JOB["step_i"] = i
-            _UPDATE_JOB["log"].append(f"[{name}] 开始")
-        try:
-            proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
-            tail = (proc.stderr or proc.stdout or "")[-800:]
-            with _UPDATE_LOCK:
-                _UPDATE_JOB["log"].append(f"[{name}] exit={proc.returncode} {tail}")
-        except Exception as e:  # noqa: BLE001
-            with _UPDATE_LOCK:
-                _UPDATE_JOB["log"].append(f"[{name}] 异常: {e}")
-            proc = type("R", (), {"returncode": -1})()
-        if proc.returncode != 0:
+        rc = _run_update_step(name, cmd, cwd, env)
+        if rc != 0:
             with _UPDATE_LOCK:
                 _UPDATE_JOB.update({
                     "running": False, "done": True,
-                    "error": f"{name} 失败 (exit={proc.returncode})",
+                    "error": f"{name} 失败 (exit={rc})",
                     "finished_at": datetime.datetime.now().isoformat(timespec="seconds"),
                 })
+            _pipeline_log(f"流水线中止: {name} exit={rc}")
             return
     # 完成：清掉该 index 的内存缓存，使后续请求重新读盘
     global _SUMMARY
@@ -634,6 +740,7 @@ def _update_pipeline(index: str):
             "running": False, "done": True, "error": None, "step": "完成",
             "finished_at": datetime.datetime.now().isoformat(timespec="seconds"),
         })
+    _pipeline_log(f"更新完成 {index}")
 
 
 def start_update(index: str) -> dict:
@@ -753,7 +860,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(api_dates(idx))
             elif p == "/api/rolling":
                 idx = q.get("index", ["csi300"])[0]
-                self._json(get_rolling(idx))
+                model = q.get("model", [None])[0] or None
+                self._json(get_rolling(idx, model))
             elif p == "/api/model_picks":
                 idx = q.get("index", ["csi300"])[0]
                 date = q.get("date", [""])[0]
@@ -761,11 +869,13 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/healthy_factors":
                 idx = q.get("index", ["csi300"])[0]
                 date = q.get("date", [""])[0]
-                self._json(get_healthy_factors(idx, date))
+                model = q.get("model", [None])[0] or None
+                self._json(get_healthy_factors(idx, date, model))
             elif p == "/api/shap":
                 idx = q.get("index", ["csi300"])[0]
                 date = q.get("date", [""])[0]
-                self._json(get_shap(idx, date))
+                model = q.get("model", [None])[0] or None
+                self._json(get_shap(idx, date, model))
             elif p == "/api/stock_kline":
                 idx = q.get("index", ["csi300"])[0]
                 code = q.get("code", [""])[0]
@@ -779,6 +889,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_error(404)
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             self._json({"error": str(e)}, 500)
 
     def log_message(self, fmt, *args):
@@ -789,6 +901,7 @@ def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     print(f"alpha 因子可视化服务启动: http://localhost:{port}")
     print(f"  数据目录: {DATA_DIR}")
+    print(f"  更新流水线 python: {_PY}")
     HTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 

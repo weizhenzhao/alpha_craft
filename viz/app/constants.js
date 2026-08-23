@@ -1,16 +1,25 @@
 // 全局静态常量：股票池、因子主族配色、Plotly 默认布局、阈值
 export const INDEX_KEYS = ["csi300", "csi500", "csi1000"];
 
+// 因子主族：与 factor_gen/build_factor_category_map.py 的 7 类英文分类对齐
+// （factors.json 的 family 字段就是这些英文 key；展示层用 FAM_LABEL 转中文）
 export const FAM_ORDER = [
-  "量价背离", "均值趋势", "反转", "动能", "ATR波动",
-  "回归残差", "估值", "规模", "基本面", "其他",
+  "momentum", "mean_reversion", "volatility", "volume_price", "liquidity", "fundamental", "other",
 ];
 
+export const FAM_LABEL = {
+  momentum: "动量/趋势",
+  mean_reversion: "均值回归/超跌",
+  volatility: "波动/振幅",
+  volume_price: "量价关系",
+  liquidity: "流动性/换手",
+  fundamental: "基本面/规模/估值",
+  other: "其他",
+};
+
 export const FAM_COLOR = {
-  "量价背离": "#4cc4ff", "均值趋势": "#7ee787", "反转": "#f0c674",
-  "动能": "#ff7b72", "ATR波动": "#d2a8ff", "回归残差": "#79c0ff",
-  "估值": "#ffa657", "规模": "#a5d6ff", "基本面": "#56d4dd",
-  "其他": "#6e7681",
+  momentum: "#ff7b72", mean_reversion: "#7ee787", volatility: "#d2a8ff",
+  volume_price: "#4cc4ff", liquidity: "#56d4dd", fundamental: "#f0b457", other: "#6e7681",
 };
 
 export const LAYOUT = {
@@ -48,6 +57,8 @@ export const ST_TAG = {
 
 export const ST_RANK = {healthy: 0, warning: 1, degraded: 2, failed: 3};
 
-// K 线颜色
-export const UP_COLOR = "#16a34a";
-export const DOWN_COLOR = "#dc2626";
+// K 线 / 涨跌：A 股惯例涨红跌蓝
+export const UP_COLOR = "#dc2626";
+export const DOWN_COLOR = "#16a34a";
+export const UP_FILL = "rgba(220,38,38,.55)";
+export const DOWN_FILL = "rgba(22,163,74,.55)";

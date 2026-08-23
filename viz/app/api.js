@@ -26,13 +26,29 @@ export async function fetchJson(url, {key} = {}) {
     controllers.set(key, ctrl);
     try {
       const r = await fetch(url, {signal: ctrl.signal, cache: "no-store"});
-      return await r.json();
+      return await parseJsonResponse(r);
     } finally {
       if (controllers.get(key) === ctrl) controllers.delete(key);
     }
   }
   const r = await fetch(url, {cache: "no-store"});
-  return await r.json();
+  return await parseJsonResponse(r);
+}
+
+/** 解析 JSON；HTTP 非 2xx 时抛出后端 error 字段，避免调用方把 `{error}` 当数组迭代。 */
+async function parseJsonResponse(r) {
+  let data = null;
+  try {
+    data = await r.json();
+  } catch {
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    throw new Error("invalid JSON");
+  }
+  if (!r.ok) {
+    const msg = data && data.error ? data.error : `${r.status} ${r.statusText}`;
+    throw new Error(msg);
+  }
+  return data;
 }
 
 /** @param {Record<string, string|number>} params */
@@ -62,10 +78,11 @@ export const api = {
   modelPicks: (index, date) =>
     fetchJson(`/api/model_picks?${qs({index, date})}`, {key: "picks"}),
   /** @param {string} index @param {string} date @returns {Promise<ShapData>} */
-  shap: (index, date) =>
-    fetchJson(`/api/shap?${qs({index, date})}`, {key: "shap"}),
-  /** @param {string} index @returns {Promise<RollingData>} */
-  rolling: (index) => fetchJson(`/api/rolling?${qs({index})}`, {key: `rolling:${index}`}),
+  shap: (index, date, model) =>
+    fetchJson(`/api/shap?${qs({index, date, ...(model ? {model} : {})})}`, {key: "shap"}),
+  /** @param {string} index @param {string} [model] @returns {Promise<RollingData>} */
+  rolling: (index, model) =>
+    fetchJson(`/api/rolling?${qs({index, ...(model ? {model} : {})})}`, {key: `rolling:${index}`}),
   /** @param {string} index @param {string} code @param {number} days @returns {Promise<KlineData>} */
   stockKline: (index, code, days) =>
     fetchJson(`/api/stock_kline?${qs({index, code, days})}`, {key: "kline"}),

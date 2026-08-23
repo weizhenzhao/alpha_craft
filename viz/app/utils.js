@@ -1,5 +1,5 @@
 // HTML 转义 + 模板字符串 + 通用格式化
-import {FAM_COLOR} from "./constants.js";
+import {FAM_COLOR, FAM_LABEL, FAM_ORDER} from "./constants.js";
 
 /**
  * 转义 HTML 特殊字符（& < > " '）。
@@ -74,12 +74,12 @@ export function pillClass(v) {
 }
 
 /**
- * 取因子的主族名，缺省 "其他"。
+ * 取因子的主族名，缺省 "other"。
  * @param {{family?: string}} f
  * @returns {string}
  */
 export function famOf(f) {
-  return f.family || "其他";
+  return f.family || "other";
 }
 
 /**
@@ -100,6 +100,27 @@ export function groupByFamily(factors) {
  */
 export function famColor(family) {
   return FAM_COLOR[family] || "#6e7681";
+}
+
+/**
+ * 主族的中文展示名；未知族原样返回（保证新族出现时界面仍可显示）。
+ * @param {string} family
+ * @returns {string}
+ */
+export function famLabel(family) {
+  return FAM_LABEL[family] || family || "其他";
+}
+
+/**
+ * 族排序：FAM_ORDER 中存在的族按序在前，数据里出现的未知族追加在后。
+ * 避免数据侧新增族时前端静默丢因子。
+ * @param {Object<string, unknown>} g - groupByFamily 的结果
+ * @returns {string[]}
+ */
+export function familyOrder(g) {
+  const known = FAM_ORDER.filter((f) => g[f]);
+  const unknown = Object.keys(g).filter((f) => !FAM_ORDER.includes(f)).sort();
+  return known.concat(unknown);
 }
 
 /**

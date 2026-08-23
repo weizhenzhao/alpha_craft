@@ -22,14 +22,14 @@ export function renderLifecycleChart(r, s, cur, name, method, kThr) {
   const traces = [{
     x, y: r.ic.slice(s, cur + 1), type: "bar", name: "日IC",
     marker: {color: r.ic.slice(s, cur + 1).map((v) =>
-      v == null ? "#cfd8e3" : (v >= 0 ? "rgba(22,163,74,.35)" : "rgba(220,38,38,.35)"))},
+      v == null ? "#cfd8e3" : (v >= 0 ? "rgba(220,38,38,.35)" : "rgba(22,163,74,.35)"))},
     hoverinfo: "skip", showlegend: false,
   }];
   if (xf.length) {
     traces.push({
       x: xf, y: r.ic.slice(cur + 1), type: "bar", name: "日IC(未来)",
       marker: {color: r.ic.slice(cur + 1).map((v) =>
-        v == null ? "#eef2f7" : (v >= 0 ? "rgba(22,163,74,.12)" : "rgba(220,38,38,.12)"))},
+        v == null ? "#eef2f7" : (v >= 0 ? "rgba(220,38,38,.12)" : "rgba(22,163,74,.12)"))},
       hoverinfo: "skip", showlegend: false,
     });
   }

@@ -4,8 +4,8 @@
 /** @typedef {import('./types.js').CohortHandlers} CohortHandlers */
 import {state} from "./state.js";
 import {api} from "./api.js";
-import {FAM_ORDER, LAYOUT, ROLL_WIN_D, IC_FAIL} from "./constants.js";
-import {html, raw, fmtN, famColor, groupByFamily} from "./utils.js";
+import {LAYOUT, ROLL_WIN_D, IC_FAIL} from "./constants.js";
+import {html, raw, fmtN, famColor, famLabel, familyOrder, groupByFamily} from "./utils.js";
 import {rollingStats} from "./stats.js";
 
 /**
@@ -64,19 +64,39 @@ function renderHeatmap(r) {
   const cohortSelectates = cohorts.map((c) => c.cohort_date);
   const selMap = cohorts.map((c) => new Set(c.selected.map((s) => s.col)));
   const g = groupByFamily(state.factors);
-  const fams = FAM_ORDER.filter((f) => g[f]);
+  const fams = familyOrder(g);
   const scope = document.getElementById("rollingScope").value;
   const everSel = new Set();
   if (scope === "selected") cohorts.forEach((c) => c.selected.forEach((s) => everSel.add(s.col)));
+  const lastCohort = cohorts.length ? cohorts[cohorts.length - 1] : null;
+  const currentSel = new Set(lastCohort ? lastCohort.selected.map((s) => s.col) : []);
+  const currentIcByCol = new Map();
+  if (lastCohort) lastCohort.selected.forEach((s) => currentIcByCol.set(s.col, s.ic));
+  const filtered = [];
+  for (const fam of fams) {
+    for (const f of g[fam]) {
+      if (scope === "current" && !currentSel.has(f.col)) continue;
+      if (scope === "selected" && !everSel.has(f.col)) continue;
+      filtered.push({...f, fam});
+    }
+  }
+  if (scope === "current") {
+    filtered.sort((a, b) => {
+      const ia = currentIcByCol.get(a.col) ?? -Infinity;
+      const ib = currentIcByCol.get(b.col) ?? -Infinity;
+      return ib - ia;
+    });
+  }
   const facRows = [];
   const famSpans = [];
-  let cursor = 0;
-  for (const fam of fams) {
-    const fs = g[fam].filter((f) => scope !== "selected" || everSel.has(f.col));
-    if (!fs.length) continue;
-    famSpans.push({fam, start: cursor, count: fs.length});
-    for (const f of fs) facRows.push(f);
-    cursor += fs.length;
+  for (let i = 0; i < filtered.length; i++) {
+    const f = filtered[i];
+    if (i === 0 || filtered[i - 1].fam !== f.fam) {
+      famSpans.push({fam: f.fam, start: i, count: 1});
+    } else {
+      famSpans[famSpans.length - 1].count++;
+    }
+    facRows.push(f);
   }
   const z = facRows.map((f) => {
     const s = state.icCache && state.icCache[f.name];
@@ -110,13 +130,10 @@ function renderHeatmap(r) {
       line: {color: "#2d3a4d", width: 1.5, dash: "dot"},
     });
   }
-  const famAnnot = famSpans.map((sp) => ({
-    x: -0.6, y: sp.start + sp.count / 2 - 0.5, xref: "x", yref: "y",
-    text: sp.fam, showarrow: false, font: {family: LAYOUT.font.family, size: 10, color: famColor(sp.fam)}, textangle: -90,
-  }));
+  const yLabels = facRows.map((f) => `${famLabel(f.fam)} · ${f.name}`);
   const traces = [{
-    type: "heatmap", z, x: cohortSelectates, y: facRows.map((f) => f.name),
-    colorscale: [[0, "#ff7b72"], [0.5, "#3a4452"], [1, "#7ee787"]],
+    type: "heatmap", z, x: cohortSelectates, y: yLabels,
+    colorscale: [[0, "#16a34a"], [0.5, "#3a4452"], [1, "#dc2626"]],
     zmin: -0.08, zmax: 0.08,
     hovertemplate: "%{y} @ %{x}<br>60日IC=%{z:.4f}<extra></extra>",
     showscale: true,
@@ -125,24 +142,28 @@ function renderHeatmap(r) {
   }];
   if (selX.length) {
     traces.push({
-      type: "scatter", x: selX.map((i) => cohortSelectates[i]), y: selY.map((i) => facRows[i].name),
+      type: "scatter", x: selX.map((i) => cohortSelectates[i]), y: selY.map((i) => yLabels[i]),
       mode: "markers",
       marker: {symbol: "square-open", size: 13, color: "#000000", line: {width: 2, color: "#000"}},
       hoverinfo: "skip", showlegend: false,
     });
   }
+  const titleSuffix = scope === "current" ? ` · 仅当前周期保留的 ${currentSel.size} 个因子` : "";
   Plotly.react(el, traces, {
     ...LAYOUT, width: chartW, height: chartH,
-    title: `${state.summary[state.index].label} · 周度 cohort × 因子（60日滚动IC，黑框=当次入选建模）`,
-    margin: {...LAYOUT.margin, l: 150, b: 120, t: 60, r: 30},
+    title: `${state.summary[state.index].label} · 周度 cohort × 因子（60日滚动IC，黑框=当次入选建模）${titleSuffix}`,
+    margin: {...LAYOUT.margin, l: 190, b: 120, t: 60, r: 30},
     xaxis: {type: "category", tickangle: 45, tickfont: {family: LAYOUT.font.family, size: 9}, gridcolor: "#2d3a4d", automargin: true, nticks: Math.min(20, cohortSelectates.length)},
-    yaxis: {type: "category", autorange: "reversed", tickfont: {family: LAYOUT.font.family, size: 8}, gridcolor: "#2d3a4d", automargin: true},
-    shapes: famBoundaries, annotations: famAnnot,
+    yaxis: {type: "category", autorange: "reversed", tickfont: {family: LAYOUT.font.family, size: 9}, gridcolor: "#2d3a4d", automargin: true},
+    shapes: famBoundaries, annotations: [],
   }, {responsive: false, displayModeBar: true});
   const sm = r.screen_mode || "ic";
-  const metaTxt = sm === "lifecycle"
-    ? `共 ${cohorts.length} 次 cohort · 生命周期筛选(仅 healthy) · 筛选窗口${r.life_win || 60}日 · 训练窗口250日 · 偏离阈值 ${r.life_kthr || 1.5}σ · 持续${r.life_dur || 20}天 · unknown 回退 |IC|>0.02`
-    : `共 ${cohorts.length} 次 cohort · IC 筛选 · 筛选窗口60日 · 训练窗口250日 · 阈值 |IC|>0.02`;
+  const tw = r.train_window || 250;
+  const sw = r.screen_window || r.life_win || 60;
+  const mt = r.model_type === "xgb" ? "XGBoost" : "线性回归"
+  const metaTxt = (sm === "lifecycle"
+    ? `共 ${cohorts.length} 次 cohort · ${mt} · 生命周期筛选(仅 healthy) · 筛选窗口${sw}日 · 训练窗口${tw}日 · 偏离阈值 ${r.life_kthr || 1.5}σ · 持续${r.life_dur || 20}天 · unknown 回退 |IC|>0.02`
+    : `共 ${cohorts.length} 次 cohort · ${mt} · IC 筛选 · 筛选窗口${sw}日 · 训练窗口${tw}日 · 阈值 |IC|>0.02`) + (scope === "current" ? ` · 当前周期保留 ${currentSel.size} 个因子` : "");
   document.getElementById("rollingMeta").textContent = metaTxt;
 }
 
@@ -182,7 +203,12 @@ export function renderCohortTable() {
     document.getElementById("cohortTable").innerHTML = "";
     return;
   }
-  const c = r.cohorts.find((x) => x.cohort_date === sel.value);
+  const scope = document.getElementById("rollingScope").value;
+  const currentDate = r.cohorts.length ? r.cohorts[r.cohorts.length - 1].cohort_date : sel.value;
+  const targetDate = scope === "current" ? currentDate : sel.value;
+  sel.disabled = scope === "current";
+  if (sel.value !== targetDate) sel.value = targetDate;
+  const c = r.cohorts.find((x) => x.cohort_date === targetDate);
   if (!c) return;
   const sort = state.cohortSort || {col: "ic", dir: -1};
   const rows = c.selected.slice();
@@ -201,7 +227,7 @@ export function renderCohortTable() {
     return html`<tr>
       <td>${i + 1}</td>
       <td><a class="factor-jump" data-factor="${s.name}" href="#">${s.name}</a></td>
-      <td><span style="color:${famColor(s.family)}">●</span> ${s.family}</td>
+      <td><span style="color:${famColor(s.family)}">●</span> ${famLabel(s.family)}</td>
       <td class="${cls}">${fmtN(ic, 4)}</td>
       <td>${dirTxt}</td>
     </tr>`;
@@ -211,6 +237,12 @@ export function renderCohortTable() {
     <th data-sort="ic" class="sortable" title="点击按 60 日 IC 均值排序">筛选IC(60日均值) ${arrow}</th>
     <th>方向</th>
   </tr></thead><tbody>${raw(body)}</tbody></table>`;
+  const noteEl = document.getElementById("cohortTableNote");
+  if (noteEl) {
+    noteEl.textContent = scope === "current"
+      ? `当前显示最新 cohort（${currentDate}）的入选因子，与热力图“当前周期保留”保持一致。`
+      : "点击因子名称，可选择跳转到「单日横截面」或「因子生命周期」页面";
+  }
 }
 
 function sortCohort(col) {

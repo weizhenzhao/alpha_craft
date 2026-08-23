@@ -10,6 +10,7 @@
     --bg:#eef2f7; --panel:#ffffff; --panel2:#f4f7fb; --border:#dde4ee;
     --txt:#1f2a3a; --txt2:#6b7a90; --txt3:#9aa8bd;
     --accent:#2563eb; --good:#16a34a; --bad:#dc2626; --warn:#d97706; --info:#0891b2;
+    --up:#dc2626; --down:#16a34a;
     --shadow:0 1px 3px rgba(30,42,58,.06),0 1px 2px rgba(30,42,58,.04);
   }
   *{box-sizing:border-box}
@@ -51,7 +52,7 @@
   th{background:var(--panel2);color:var(--txt2);position:sticky;top:0;font-weight:600}
   td.l,th.l{text-align:left}
   tr:hover td{background:var(--panel2)}
-  .pos{color:var(--good)}.neg{color:var(--bad)}
+  .pos{color:var(--up)}.neg{color:var(--down)}
   .fam-head{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:7px;cursor:pointer;font-size:13px;font-weight:500}
   .fam-head .cnt{color:var(--txt3);font-size:11px;margin-left:auto}
   .fam-head .avg{font-size:11px;color:var(--accent);font-weight:600}
@@ -80,6 +81,7 @@
   .kpi .val{font-size:22px;font-weight:700;margin-top:4px}
   .kpi .tag{font-size:11px;margin-top:2px;font-weight:600}
   .tag.good{color:var(--good)}.tag.bad{color:var(--bad)}.tag.warn{color:var(--warn)}.tag.info{color:var(--info)}
+  .tag.pos{color:var(--up)}.tag.neg{color:var(--down)}
   .lifebar{height:22px;border-radius:6px;overflow:hidden;display:flex;border:1px solid var(--border)}
   .lifebar div{height:100%}
   .ctable th,.ctable td{text-align:center}
@@ -151,12 +153,12 @@
   <section class="page active" id="pageRollingCohort">
     <div class="card"><h2>每月入选因子数</h2><div id="rollingBar" style="width:100%;height:300px"></div></div>
     <div class="card"><h2>某次建模入选因子明细 <select id="cohortSelect"></select></h2>
-      <div class="note">点击因子名称，可选择跳转到「单日横截面」或「因子生命周期」页面</div>
+      <div id="cohortTableNote" class="note">点击因子名称，可选择跳转到「单日横截面」或「因子生命周期」页面</div>
       <div class="table-wrap" id="cohortTable" style="max-height:420px"></div></div>
     <div class="card">
       <h2>滚动建模：随时间哪些因子有效/失效 + 每次建模入选因子</h2>
       <div class="note">月度(每20交易日)重训。单元格颜色 = 该 cohort 日近 60 日滚动 RankIC 均值；<b>带边框=该因子当次入选建模</b>。阈值 |IC|&gt;0.02。</div>
-      <div class="controls"><label>显示 <select id="rollingScope"><option value="all" selected>全部因子</option><option value="selected">仅入选过的因子</option></select></label>
+      <div class="controls"><label>显示 <select id="rollingScope"><option value="all">全部因子</option><option value="selected">历史入选过的因子</option><option value="current" selected>仅当前周期保留因子</option></select></label>
         <span id="rollingMeta" class="note"></span></div>
       <div id="rollingHeat" style="width:100%;overflow:auto"></div>
       <div class="legend">绿深=正且强 / 红深=负且强 / 灰=失效(|IC|&lt;0.02) / 黑框=当次入选</div>
@@ -243,6 +245,6 @@
     <div id="stockChart"></div>
   </div>
 </div>
-<script type="module" src="/app/main.js?v=35"></script>
+<script type="module" src="/app/main.js?v=41"></script>
 </body>
 </html>

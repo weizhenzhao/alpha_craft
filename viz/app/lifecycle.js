@@ -3,8 +3,8 @@
 /** @typedef {import('./types.js').CusumResult} CusumResult */
 /** @typedef {import('./types.js').LifeStatus} LifeStatus */
 import {state} from "./state.js";
-import {FAM_ORDER, ST_COLOR, ST_TAG} from "./constants.js";
-import {groupByFamily} from "./utils.js";
+import {ST_COLOR, ST_TAG} from "./constants.js";
+import {groupByFamily, famLabel, familyOrder} from "./utils.js";
 import {rollingStats, baseSeries, worse} from "./stats.js";
 import {renderLifecycleChart, renderCumIc, renderLifecycleBar, alignLifecycle} from "./lifecycleChart.js";
 
@@ -14,10 +14,9 @@ export function buildLifecycleFactorSelect() {
   const sel = document.getElementById("lifecycleFactor");
   sel.innerHTML = "";
   const g = groupByFamily(state.factors);
-  for (const fam of FAM_ORDER) {
-    if (!g[fam]) continue;
+  for (const fam of familyOrder(g)) {
     const og = document.createElement("optgroup");
-    og.label = fam;
+    og.label = famLabel(fam);
     for (const f of g[fam]) {
       const o = document.createElement("option");
       o.value = f.name;
@@ -181,7 +180,7 @@ function renderLifecycleKpis(r, cur, win, kThr) {
   const stTag = ST_TAG[stNow] || ["info", "–"];
   document.getElementById("lifecycleKpis").innerHTML = [
     kpi("当日 IC", icNow, icNow == null ? "–" : (icNow >= 0 ? "正向" : "负向"),
-      icNow == null ? "info" : (icNow >= 0 ? "good" : "bad")),
+      icNow == null ? "info" : (icNow >= 0 ? "pos" : "neg")),
     kpi("滚动 IC 均值", rollNow, `${win} 日窗口`, "info"),
     kpi("历史 IC 均值", baseNow, "滚动 250 日基准", "info"),
     kpi("Z-Score", z, z == null ? "–" : (Math.abs(z) < kThr ? "正常" : (z < 0 ? "偏离下界" : "偏离上界")),

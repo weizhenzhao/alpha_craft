@@ -1,7 +1,7 @@
 // Page A 的 SHAP 归因：表格 + 卡片网格
 import {state} from "./state.js";
 import {api} from "./api.js";
-import {html, raw, signClass, signedPct, famColor} from "./utils.js";
+import {html, raw, signClass, signedPct, famColor, famLabel} from "./utils.js";
 
 const RANK_LAB = ["贡献最大", "第二大", "第三大"];
 
@@ -12,7 +12,7 @@ function shapCell(f) {
   const mean = f.meaning ? html`<div class="fm">${f.meaning}</div>` : raw("");
   return html`<div class="shap-cell">
     <div class="fn">${f.name}</div>
-    <div class="fm">${f.family || ""}</div>
+    <div class="fm">${famLabel(f.family)}</div>
     ${mean}
     <div class="${cls}">${sign}${f.shap_pct.toFixed(4)}%</div>
   </div>`;
@@ -64,7 +64,7 @@ function renderShapGrid(picks) {
     const maxAbs = Math.max(1e-9, ...factors.map((f) => Math.abs(f.shap_pct)));
     const rows = factors.map((f, k) => {
       const w = Math.round(Math.abs(f.shap_pct) / maxAbs * 100);
-      const col = f.family ? famColor(f.family) : (f.shap_pct >= 0 ? "#ff7b72" : "#4cc4ff");
+      const col = f.family ? famColor(f.family) : (f.shap_pct >= 0 ? "#dc2626" : "#16a34a");
       const cls = f.shap_pct >= 0 ? "pos" : "neg";
       const sign = f.shap_pct >= 0 ? "+" : "";
       const meanTxt = f.meaning ? ` · ${f.meaning}` : "";
@@ -72,7 +72,7 @@ function renderShapGrid(picks) {
         <span class="rk">${RANK_LAB[k]}</span>
         <span class="fn">${f.name}</span>
         <div>
-          <div class="meta">${f.family || ""}${raw(meanTxt)}</div>
+          <div class="meta">${famLabel(f.family)}${raw(meanTxt)}</div>
           <div class="shap-barwrap"><div class="shap-bar" style="width:${w}%;background:${col}"></div></div>
         </div>
         <span class="shap-sv ${cls}">${sign}${f.shap_pct.toFixed(4)}%</span>

@@ -65,7 +65,7 @@ function gradient(t, start, end) {
 }
 
 /**
- * ICIR 着色：|v|<ICIR_FAIL(0.3) 灰；正→白绿；负→品红。
+ * ICIR 着色：|v|<ICIR_FAIL(0.3) 灰；正→红；负→绿。
  * @param {number|null} v
  * @returns {string} CSS color
  */
@@ -75,12 +75,12 @@ export function icirColor(v) {
   if (a < ICIR_FAIL) return "#3a4452";
   const t = Math.min(1, (a - ICIR_FAIL) / (1 - ICIR_FAIL));
   return v > 0
-    ? gradient(t, [126, 231, 135], [255, 255, 255])
-    : gradient(t, [255, 123, 114], [255, 126, 255]);
+    ? gradient(t, [220, 38, 38], [255, 255, 255])
+    : gradient(t, [22, 163, 74], [255, 255, 255]);
 }
 
 /**
- * 热图单元格着色：|v|<IC_FAIL(0.02) 失效灰；正→绿；负→红。
+ * 热图单元格着色：|v|<IC_FAIL(0.02) 失效灰；正→红；负→绿（A 股涨跌惯例）。
  * @param {number|null} v
  * @returns {string} CSS color
  */
@@ -90,8 +90,8 @@ export function icCellColor(v) {
   if (a < IC_FAIL) return "#3a4452";
   const t = Math.min(1, (a - IC_FAIL) / (IC_STRONG - IC_FAIL));
   return v > 0
-    ? gradient(t, [60, 90, 90], [126, 231, 135])
-    : gradient(t, [90, 60, 70], [255, 123, 114]);
+    ? gradient(t, [90, 60, 70], [220, 38, 38])
+    : gradient(t, [60, 90, 70], [22, 163, 74]);
 }
 
 /**
