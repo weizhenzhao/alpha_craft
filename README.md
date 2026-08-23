@@ -1,6 +1,6 @@
 # Alpha Craft — A 股量化选股系统
 
-Alpha Craft 是一套面向 A 股市场的**量化选股流水线**，覆盖从数据采集、因子计算、模型训练、每日预测到可视化分析的全链路。系统以 Alpha191 因子库为基础，结合滚动线性回归、市场状态识别（regime）与新闻情感分析，生成每日 Top-N 选股清单，并通过 Web 仪表盘进行可视化复盘。
+Alpha Craft 是一套面向 A 股市场的**量化选股流水线**，覆盖从数据采集、因子计算、模型训练、每日预测到可视化分析的全链路。系统以 Alpha191 因子库为基础，结合滚动线性回归与新闻情感分析，生成每日 Top-N 选股清单，并通过 Web 仪表盘进行可视化复盘。
 
 ---
 
@@ -26,7 +26,7 @@ alpha_craft/
 ├── crontab_daily_pipeline.example     # crontab 示例
 ├── requirements.txt                    # Python 依赖
 │
-├── factor_gen/                         # ★ 核心：因子计算 / 训练 / 预测 / regime
+├── factor_gen/                         # ★ 核心：因子计算 / 训练 / 预测
 │   ├── factor_calculate.py             #   Alpha 表达式计算引擎
 │   ├── factor_train_raw.py             #   全量因子缓存构建（中性化 → Z-score → 线性回归）
 │   ├── factor_predict.py               #   加载权重 → 预测次日收益 → Top-N 选股
@@ -36,7 +36,6 @@ alpha_craft/
 │   ├── run_alphas191_incremental.py   #   Alpha191 增量计算（仅最新交易日）
 │   ├── alphas_func.py                  #   Alpha191 数学原语（Log/Delta/Corr/Rank…）
 │   ├── industry_neutralize.py          #   行业 + log(市值) 中性化
-│   ├── regime_detector.py              #   规则法 regime 识别（牛/震荡/熊）
 │   ├── eval_holding_periods.py          #   多持有期 IC/IR 评估
 │   └── ...                              #   其他数据工具 / 研究因子实验
 │
@@ -394,7 +393,7 @@ cp crontab_daily_pipeline.example /etc/cron.d/alpha-craft
 
 - **数据源**：JoinQuant（聚宽）、iFinD（同花顺）
 - **因子库**：Alpha191（125 个因子）
-- **模型**：滚动线性回归 + 行业中性化 + 市场状态门控
+- **模型**：滚动线性回归 + 行业中性化
 - **新闻分析**：财联社电报爬虫 + jieba 分词 + LLM（vLLM/DashScope）
 - **前端**：原生 ES Modules + Plotly.js
 - **后端**：Python `http.server` + REST API

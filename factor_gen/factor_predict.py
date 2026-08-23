@@ -66,23 +66,6 @@ FACTOR_CACHE_DIR = 'factor_cache'
 # 涨跌停/停牌过滤：True=启用（剔除信号日 T 涨跌停/停牌），False=禁用
 FILTER_UNBUYABLE = True
 
-# Regime-aware 因子权重乘数（按状态×风格类别）
-# bull: 动量加权，均值回归降权；sideways: 均值回归加权，动量降权；bear: 空仓（不查表）
-REGIME_WEIGHT_MULTIPLIER = {
-    'bull':       {'momentum': 1.2, 'mean_reversion': 0.5, 'volatility': 0.8, 'volume_price': 1.0, 'liquidity': 1.0, 'fundamental': 1.0, 'other': 0.8},
-    'sideways':   {'momentum': 0.6, 'mean_reversion': 1.3, 'volatility': 1.0, 'volume_price': 1.0, 'liquidity': 1.0, 'fundamental': 1.0, 'other': 1.1},
-}
-
-
-def load_regime_data(cache_dir: str) -> pd.DataFrame | None:
-    """加载 market_regime_daily.csv，返回 (dt, regime, top_n) DataFrame。"""
-    path = os.path.join(cache_dir, 'market_regime_daily.csv')
-    if not os.path.exists(path):
-        return None
-    df = pd.read_csv(path, encoding='utf-8-sig')
-    df['dt'] = pd.to_datetime(df['dt']).dt.normalize()
-    return df
-
 
 def load_category_map(cache_dir: str) -> dict:
     """加载 factor_category_map.csv，返回 {factor_name: category}。"""
@@ -91,153 +74,6 @@ def load_category_map(cache_dir: str) -> dict:
         return {}
     df = pd.read_csv(path, encoding='utf-8-sig')
     return dict(zip(df['factor'], df['category']))
-
-
-def build_regime_aware_predictor(predict_fn, name_map: dict, category_map: dict):
-    """包装 predict_fn，按日期 regime 调整 coef。
-
-    返回新函数 regime_predict(factor_df) -> pd.Series。
-    对每个因子 i：adjusted_coef[i] = coef[i] × multiplier[regime][category[factor_i]]
-    bear 状态由调用方（run_prediction）跳过，这里不处理。
-    """
-    base_coef = predict_fn.coef.copy()
-    intercept = predict_fn.intercept
-    coef_cols = predict_fn.coef_cols
-
-    # 预建 coef 索引 → category 的映射（coef_cols 是 alpha_1/alpha_2，需转 alpha192）
-    idx_to_category = []
-    for col in coef_cols:
-        factor_name = name_map.get(col, col)  # alpha_1 -> alpha192
-        idx_to_category.append(category_map.get(factor_name, 'other'))
-
-    # 预计算每个 regime 的调整后 coef
-    adjusted_coefs = {}
-    for regime, mult_dict in REGIME_WEIGHT_MULTIPLIER.items():
-        adj = base_coef.copy()
-        for i, cat in enumerate(idx_to_category):
-            adj[i] *= mult_dict.get(cat, 1.0)
-        adjusted_coefs[regime] = adj
-
-    def regime_predict(factor_df: pd.DataFrame, regime: str) -> pd.Series:
-        X_model = predict_fn.prepare(factor_df)
-        coef = adjusted_coefs.get(regime, base_coef)
-        pred = X_model.values @ coef + intercept
-        return pd.Series(pred, index=factor_df.index)
-
-    regime_predict.adjusted_coefs = adjusted_coefs
-    regime_predict.base_coef = base_coef
-    return regime_predict
-
-
-# ===== 方案 B（MASTER 风格）：市场引导门控 =====
-# 用学习到的门控网络根据市场状态向量 m_t 动态生成各类别权重，
-# 温和乘到固定 coef 上做调节：pred = X @ (coef * gate[cat_i]) + intercept
-def build_gate_predictor(predict_fn, gate_weights: dict, msv_df: pd.DataFrame):
-    """包装 predict_fn，用温和门控调节固定 coef（coef 全局主导）。
-
-    gate_weights: gate_train.py 输出的 {W, b, cat_idx, features, categories, gate_scale, mode}
-    msv_df: build_market_state_vector.py 输出的 market_state_vector.csv（含 dt + 特征列）
-    返回 gate_predict(factor_df) -> pd.Series，签名与 predict_fn 一致（单参数）。
-
-    流程：
-      1. predict_fn.prepare() 得到 135 维 z-score
-      2. 门控 gate = 1 + gate_scale * tanh(m_t @ W + b), 范围 [1-scale, 1+scale]
-      3. 按类别展开到 135 维：gate_per_factor[i] = gate[cat_i]
-      4. pred = X @ (coef * gate_per_factor) + intercept  （coef 主导，门控温和调节）
-    """
-    W = np.array(gate_weights['W'], dtype=np.float64)      # (D, n_cats)
-    b = np.array(gate_weights['b'], dtype=np.float64)      # (n_cats,)
-    cat_idx = np.array(gate_weights['cat_idx'], dtype=np.int64)  # (n_coef,)
-    feats = gate_weights['features']
-    GATE_SCALE = float(gate_weights.get('gate_scale', 0.5))
-    base_coef = predict_fn.coef.astype(np.float64)
-    intercept = float(predict_fn.intercept)
-
-    msv = msv_df.copy()
-    msv['dt'] = pd.to_datetime(msv['dt']).dt.normalize()
-    msv = msv.set_index('dt')
-    # 预计算所有日期的 gate（向量化）—— 温和门控: gate = 1 + scale*tanh(M@W + b)
-    M = msv[feats].values.astype(np.float64)              # (n_days, D)
-    gate_all = 1.0 + GATE_SCALE * np.tanh(M @ W + b)        # (n_days, 6), 范围 [1-scale, 1+scale]
-    gate_per_day = gate_all[:, cat_idx]                     # (n_days, n_coef) 按类别展开
-    gate_lookup = dict(zip(msv.index, gate_per_day))
-
-    def gate_predict(factor_df: pd.DataFrame) -> pd.Series:
-        X_model = predict_fn.prepare(factor_df)
-        d = pd.Timestamp(factor_df['dt'].iloc[0]).normalize()
-        gpf = gate_lookup.get(d)
-        if gpf is None:
-            gpf = np.ones(len(base_coef))  # fallback: 无市场状态时退回纯线性
-        coef_adj = base_coef * gpf
-        pred = X_model.values @ coef_adj + intercept
-        return pd.Series(pred, index=factor_df.index)
-
-    gate_predict.prepare = predict_fn.prepare
-    gate_predict.coef = predict_fn.coef
-    gate_predict.intercept = predict_fn.intercept
-    gate_predict.coef_cols = predict_fn.coef_cols
-    gate_predict.gate_lookup = gate_lookup
-    return gate_predict
-
-
-# ===== 方案 B：类别聚合（不依赖 coef） =====
-# regime 直接控制 7 个类别的权重，类别内因子等权平均 z-score
-REGIME_CATEGORY_WEIGHT = {
-    'bull':       {'momentum': 0.35, 'mean_reversion': 0.15, 'volatility': 0.10, 'volume_price': 0.20, 'liquidity': 0.10, 'fundamental': 0.05, 'other': 0.05},
-    'sideways':   {'momentum': 0.15, 'mean_reversion': 0.35, 'volatility': 0.10, 'volume_price': 0.20, 'liquidity': 0.10, 'fundamental': 0.05, 'other': 0.05},
-}
-
-
-def build_category_aggregate_predictor(predict_fn, name_map: dict, category_map: dict):
-    """方案 B：不使用 coef，按类别聚合因子 z-score，regime 直接控制类别权重。
-
-    流程：
-      1. 用 predict_fn.prepare() 得到标准化 z-score（与训练时一致的标准化）
-      2. 把 135 个因子按 category_map 分组
-      3. 类别内等权平均 → 各类别得分
-      4. pred = Σ(weight[regime][c] × score_c)
-
-    返回函数 category_predict(factor_df, regime) -> pd.Series
-    bear 状态由调用方跳过，这里不处理。
-    """
-    coef_cols = predict_fn.coef_cols  # alpha_1, alpha_2, ... (标准化后的列)
-
-    # 预建 coef_col → category 映射
-    col_to_category = {}
-    for col in coef_cols:
-        factor_name = name_map.get(col, col)  # alpha_1 -> alpha192
-        col_to_category[col] = category_map.get(factor_name, 'other')
-
-    # 按类别分组列索引（加速）
-    category_cols = {}
-    for col, cat in col_to_category.items():
-        category_cols.setdefault(cat, []).append(col)
-
-    def category_predict(factor_df: pd.DataFrame, regime: str) -> pd.Series:
-        X_model = predict_fn.prepare(factor_df)  # 标准化后的 z-score
-        weights = REGIME_CATEGORY_WEIGHT.get(regime, REGIME_CATEGORY_WEIGHT['sideways'])
-
-        # 类别内等权平均 z-score
-        category_scores = pd.Series(0.0, index=factor_df.index)
-        total_weight = 0.0
-        for cat, cols in category_cols.items():
-            w = weights.get(cat, 0.0)
-            if w == 0 or not cols:
-                continue
-            available_cols = [c for c in cols if c in X_model.columns]
-            if not available_cols:
-                continue
-            cat_score = X_model[available_cols].mean(axis=1)
-            category_scores += w * cat_score
-            total_weight += w
-        # 归一化（防止某些类别无数据导致权重不足）
-        if total_weight > 0:
-            category_scores = category_scores / total_weight
-        return category_scores
-
-    category_predict.category_cols = category_cols
-    category_predict.regime_weights = REGIME_CATEGORY_WEIGHT
-    return category_predict
 
 
 def load_unbuyable_stocks(data_csv: str, dates: list) -> dict:
@@ -1036,14 +872,9 @@ def run_prediction_with_vol_lambda(
     sector_filter_config=None,
     sector_momentum_lookup: pd.DataFrame = None,
     base_dir: str = None,
-    regime_df: pd.DataFrame = None,
-    regime_predict_fn=None,
 ) -> tuple:
     """给定 vol_lambda 运行预测，返回 (combined_df, metrics_dict)。
 
-    regime_df / regime_predict_fn 提供时启用 regime-aware 模式：
-      - bear 状态跳过选股（空仓）
-      - 其他状态用 regime_predict_fn 调整 coef 后预测
     ret_nd: 可选，未来 N 日收益率 (dt, 代码, future_return_nd)；提供时用于评估，替代 factor_df 的次日收益。
     future_days: 评估时排除最后 N 天（未来 N 日收益未出）。
     unbuyable_map: {dt: set(代码)} 信号日 T 当日涨跌停/停牌（来自 load_unbuyable_stocks，不含 T+1）。"""
@@ -1057,14 +888,8 @@ def run_prediction_with_vol_lambda(
         if isinstance(sector_filter_config, SectorPostFilterConfig)
         else SectorPostFilterConfig.from_dict(sector_filter_config)
     )
-    # regime 查表：dt_norm -> regime 字符串
-    regime_lookup = {}
-    if regime_df is not None and not regime_df.empty:
-        regime_lookup = dict(zip(regime_df['dt'], regime_df['regime']))
 
     top_per_day_list = []
-    n_regime_skipped = 0
-    regime_used = {}
     # 执行顺序：① 剔除涨跌停/停牌 → ② Alpha 预测 → ③ 板块动量筛选 → ④ 选股 top_k
     for d in dates_to_use:
         day_df = factor_df[factor_df['dt'] == d].copy()
@@ -1081,15 +906,7 @@ def run_prediction_with_vol_lambda(
         if len(day_df) == 0:
             continue
 
-        # Regime-aware: bear 状态跳过（空仓）
-        regime = regime_lookup.get(dt_norm)
-        if regime_predict_fn is not None and regime is not None:
-            if regime == 'bear':
-                n_regime_skipped += 1
-                continue
-            combined_alpha = regime_predict_fn(day_df, regime).values
-            regime_used[dt_norm] = regime
-        elif 'predicted_return' in day_df.columns and day_df['predicted_return'].notna().any():
+        if 'predicted_return' in day_df.columns and day_df['predicted_return'].notna().any():
             combined_alpha = day_df['predicted_return'].values
         else:
             combined_alpha = predict_fn(day_df).values
@@ -1110,8 +927,6 @@ def run_prediction_with_vol_lambda(
         # ④ 选股：按预测收益排序取 top_k
         day_df = day_df.sort_values('predicted_future_return', ascending=False).head(top_k)
         top_per_day_list.append(day_df)
-    if regime_predict_fn is not None and n_regime_skipped > 0:
-        print(f"  [regime-aware] bear 状态空仓跳过 {n_regime_skipped} 天")
     if not top_per_day_list:
         return None, {'total_return_net': 0.0, 'min_daily': 0.0, 'calmar': 0.0}
     combined_df = pd.concat(top_per_day_list, ignore_index=True)
@@ -1177,21 +992,6 @@ def main():
         '--no-sector-filter',
         action='store_true',
         help='显式禁用预测后板块动量筛选',
-    )
-    parser.add_argument(
-        '--regime-aware',
-        action='store_true',
-        help='启用市场状态自适应因子加权（需先运行 regime_detector.py 生成 market_regime_daily.csv）',
-    )
-    parser.add_argument(
-        '--no-coef',
-        action='store_true',
-        help='不使用线性回归 coef，改用类别聚合方案（regime 直接控制类别权重，类别内因子等权）。需配合 --regime-aware',
-    )
-    parser.add_argument(
-        '--gate',
-        action='store_true',
-        help='启用市场引导门控（方案B）：用学习到的门控网络根据市场状态向量动态调整类别权重。需先运行 gate_train.py 生成 gate_weights.json 和 build_market_state_vector.py 生成 market_state_vector.csv',
     )
     parser.add_argument('--universe', default=None,
                         help='universe: csi800|csi300|csi500（默认 csi800，读 ALPHA_UNIVERSE）。'
@@ -1268,8 +1068,6 @@ def main():
         print(f"  ⚠️ 未找到 {miss}，回退固定线性权重；可运行 {hint} 生成")
         use_rolling = False
         model_kind = "linear"
-    if use_rolling and (args.gate or args.regime_aware):
-        print(f"  [rolling] 滚动训练模式不使用 gate/regime 门控（已按要求移除），--gate/--regime-aware 被忽略")
 
     # 输出文件按 滚动/固定权重（及模型类型）区分，避免互相覆盖：
     #   滚动:   predict_csi300_linear.csv / predict_csi300_xgb.csv（csi800 滚动保持 predict_linear.csv）
@@ -1352,35 +1150,6 @@ def main():
         model_n = len(linear_params.get('model_feature_columns') or linear_params.get('coef', []))
         print(f"  截距: {linear_params['intercept']:.6f}, 模型系数: {model_n} 个")
 
-    # 市场引导门控（方案B）：加载 gate_weights.json + market_state_vector.csv，包装 predict_fn
-    if args.gate and not use_rolling:
-        gate_path = os.path.join(cache_dir, 'gate_weights.json')
-        msv_path = os.path.join(cache_dir, 'market_state_vector.csv')
-        if not os.path.exists(gate_path) or not os.path.exists(msv_path):
-            print(f"  ⚠️ 未找到 {gate_path} 或 {msv_path}，请先运行 build_market_state_vector.py 和 gate_train.py；将退回普通线性模式")
-            args.gate = False
-        else:
-            import json as _json
-            with open(gate_path, 'r', encoding='utf-8') as _f:
-                gate_weights = _json.load(_f)
-            msv_df = pd.read_csv(msv_path)
-            predict_fn = build_gate_predictor(predict_fn, gate_weights, msv_df)
-            print(f"  [gate] 市场引导门控已启用（温和+coef主导）：{len(gate_weights['features'])} 维市场状态 → {len(gate_weights['categories'])} 类别权重（gate=1+0.5*tanh, 范围[0.5,1.5], 乘到 coef 上）")
-            # 打印几个日期的 gate 分布供参考
-            _gate_lookup = predict_fn.gate_lookup
-            _cats = gate_weights['categories']
-            _cat_idx = np.array(gate_weights['cat_idx'])
-            _sample_dts = sorted(_gate_lookup.keys())
-            if _sample_dts:
-                _d0 = _sample_dts[len(_sample_dts)//2]
-                _gpf = _gate_lookup[_d0]  # 135 维（按类别展开后的门控权重）
-                # 还原各类别权重（取每个类别第一个因子的 gpf）
-                _cat_w = {}
-                for ci, cn in enumerate(_cats):
-                    mask = _cat_idx == ci
-                    if mask.any():
-                        _cat_w[cn] = float(_gpf[mask][0])
-                print(f"  [gate] 示例 {_d0.date()} 类别权重: " + ", ".join(f"{k}={v:.3f}" for k, v in _cat_w.items()))
     try:
         from sector_post_filter import (
             SectorPostFilterConfig,
@@ -1418,38 +1187,6 @@ def main():
     vol_window = args.vol_window
     print(f"  预测时: alpha - λ*vol_{vol_window}d，λ={args.vol_lambda}")
     print(f"  评估收益: 未来 {args.future_days} 日收益率")
-
-    # Regime-aware 加载（滚动训练模式不使用 regime 门控）
-    regime_df = None
-    regime_predict_fn = None
-    if args.regime_aware and not use_rolling:
-        regime_df = load_regime_data(cache_dir)
-        if regime_df is None:
-            print("  ⚠️ 未找到 market_regime_daily.csv，请先运行 regime_detector.py；将退回普通模式")
-            args.regime_aware = False
-        else:
-            category_map = load_category_map(cache_dir)
-            if not category_map:
-                print("  ⚠️ 未找到 factor_category_map.csv，请先运行 build_factor_category_map.py；将退回普通模式")
-                args.regime_aware = False
-            else:
-                if args.no_coef:
-                    regime_predict_fn = build_category_aggregate_predictor(predict_fn, name_map, category_map)
-                    print(f"  [regime-aware] 模式: 类别聚合（不使用 coef），regime 直接控制类别权重")
-                    print(f"  [regime-aware] 类别权重: bull→动量0.35/均值回归0.15; sideways→动量0.15/均值回归0.35")
-                else:
-                    regime_predict_fn = build_regime_aware_predictor(predict_fn, name_map, category_map)
-                    print(f"  [regime-aware] 模式: coef×regime乘数（保留线性回归权重，叠加 regime 调节）")
-                    print(f"  [regime-aware] 因子权重乘数: bull→动量×1.2/均值回归×0.5; sideways→动量×0.6/均值回归×1.3")
-                # 统计预测区间内各 regime 天数
-                dates_ts = [pd.Timestamp(d).normalize() for d in dates_to_use]
-                in_regime = regime_df[regime_df['dt'].isin(dates_ts)]
-                if not in_regime.empty:
-                    counts = in_regime['regime'].value_counts()
-                    print(f"  [regime-aware] 预测区间 regime 分布: {dict(counts)}")
-                    n_bear = int(counts.get('bear', 0))
-                    if n_bear > 0:
-                        print(f"  [regime-aware] bear 状态将空仓 {n_bear} 天")
 
     # 2.5 计算每只股票 20 日收益率标准差（用于 predicted_return - λ*vol）
     vol_df = None
@@ -1546,8 +1283,6 @@ def main():
         sector_filter_config=sector_cfg,
         sector_momentum_lookup=sector_mom_lookup,
         base_dir=base_dir,
-        regime_df=regime_df,
-        regime_predict_fn=regime_predict_fn,
     )
 
     if combined_df is None:
@@ -1737,43 +1472,6 @@ def main():
             'predicted_future_return', ret_col,
         ] + alpha_cols_renamed + ['指数涨跌幅']
         out_df = out_df[[c for c in col_order if c in out_df.columns]]
-        # 始终添加 regime 列（只要 regime 数据存在，无论是否启用 --regime-aware）
-        regime_display_df = regime_df if (args.regime_aware and regime_df is not None) else load_regime_data(cache_dir)
-        if regime_display_df is not None:
-            regime_map = dict(zip(regime_display_df['dt'], regime_display_df['regime']))
-            out_df['regime'] = pd.to_datetime(out_df['dt']).dt.normalize().map(regime_map)
-            out_df['regime'] = out_df['regime'].fillna('N/A')
-            # 把 regime 列移到 predicted_future_return 后面
-            cols = list(out_df.columns)
-            cols.remove('regime')
-            insert_pos = cols.index('predicted_future_return') + 1 if 'predicted_future_return' in cols else len(cols)
-            cols.insert(insert_pos, 'regime')
-            out_df = out_df[cols]
-            # 补充 bear 空仓日占位行（regime-aware 模式下 bear 日被跳过，这里补显示）
-            if args.regime_aware:
-                dates_ts = [pd.Timestamp(d).normalize() for d in dates_to_use]
-                in_range_regime = regime_display_df[regime_display_df['dt'].isin(dates_ts)]
-                bear_dates = in_range_regime[in_range_regime['regime'] == 'bear']['dt'].tolist()
-                if bear_dates:
-                    # 防止 out_df 存在重复列名导致 concat 失败，先去重
-                    if out_df.columns.duplicated().any():
-                        out_df = out_df.loc[:, ~out_df.columns.duplicated()]
-                    # 为每个 bear 日建一行占位记录（只含关键列，其余列 concat 时自动填 NaN）
-                    bear_rows = []
-                    for bd in bear_dates:
-                        bear_rows.append({
-                            'dt': bd,
-                            '代码': 'BEAR_EMPTY',
-                            '股票名称': '空仓',
-                            'predicted_future_return': pd.NA,
-                            'regime': 'bear',
-                        })
-                    bear_df = pd.DataFrame(bear_rows)
-                    # 合并并按日期排序（outer join 自动补齐缺失列为 NaN）
-                    out_df = pd.concat([out_df, bear_df], ignore_index=True, sort=False)
-                    out_df['dt'] = pd.to_datetime(out_df['dt'])
-                    out_df = out_df.sort_values('dt').reset_index(drop=True)
-                    print(f"  [regime-aware] 已补充 {len(bear_dates)} 天 bear 空仓占位行")
         out_dir = os.path.join(base_dir, 'data', 'predict')
         os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, os.path.basename(args.out))
@@ -1816,11 +1514,10 @@ def main():
                     out_df['dt'] = pd.to_datetime(out_df['dt']).dt.normalize()
                     out_df['代码'] = out_df['代码'].astype(str)
                     out_df = out_df.merge(fam_merge, on=['dt', '代码'], how='left')
-                    # 列顺序: 主推族紧跟 predicted_future_return/regime, 族贡献+人均放最后
+                    # 列顺序: 主推族紧跟 predicted_future_return, 族贡献+人均放最后
                     extra_cols = fam_cols + per_cols
                     base_order = [c for c in out_df.columns if c not in extra_cols and c != '主推族']
-                    # 把主推族插到 predicted_future_return 之后(或 regime 之后)
-                    insert_after = 'regime' if 'regime' in base_order and 'predicted_future_return' in base_order and base_order.index('regime') > base_order.index('predicted_future_return') else 'predicted_future_return'
+                    insert_after = 'predicted_future_return'
                     if insert_after in base_order:
                         idx = base_order.index(insert_after) + 1
                         base_order = base_order[:idx] + ['主推族'] + base_order[idx:]
