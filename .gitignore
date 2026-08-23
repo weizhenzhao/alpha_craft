@@ -31,6 +31,11 @@ viz/node_modules/
 viz/dist/
 viz/__pycache__/
 
+# 本地凭据（勿提交）
+jq_credentials.local.env
+.env
+.env.local
+
 # 编辑器
 .vscode/
 
@@ -38,6 +43,10 @@ viz/__pycache__/
 *.tmp
 *.bak
 .DS_Store
+
+# macOS AppleDouble 元数据（ExFAT 外置盘产生）
+._*
+.___pycache__/
 
 # 数据 / 模型 / 图表产物（非代码，不入库）
 *.xlsx
