@@ -114,7 +114,7 @@ echo "$LOG_PREFIX 股票 panel $STOCK_ALL 已更新"
 echo "$LOG_PREFIX [4/6] 进入 factor_gen 执行 run_alphas191_incremental.py..."
 cd "$PROJECT_DIR/factor_gen"
 ALPHA_LIST="alpha192,alpha114,alpha140,alpha046,alpha163,alpha171,alpha184,alpha041,alpha048,alpha026,alpha121,alpha168,alpha196,alpha111,alpha012,alpha008,alpha099,alpha025,alpha042,alpha166,alpha142,alpha120,alpha037,alpha054,alpha061,alpha185,alpha098,alpha002,alpha156,alpha004,alpha062,alpha006,alpha183,alpha035,alpha072,alpha038,alpha108,alpha086,alpha039,alpha033,alpha007,alpha170,alpha165,alpha005,alpha032,alpha164,alpha016,alpha091,alpha015,alpha064,alpha144,alpha087,alpha136,alpha113,alpha182,alpha154,alpha103,alpha125,alpha157,alpha105,alpha056,alpha073,alpha104,alpha130,alpha191,alpha123,alpha092,alpha181,alpha148,alpha141,alpha085,alpha077,alpha127,alpha115,alpha013,alpha076,alpha129,alpha186,alpha119,alpha101,alpha107,alpha180,alpha068,alpha169,alpha028,alpha151,alpha152,alpha179,alpha060,alpha146,alpha044,alpha074,alpha084,alpha155,alpha058,alpha094,alpha135,alpha131,alpha075,alpha132,alpha036,alpha177,alpha134,alpha116,alpha122,alpha010,alpha145,alpha176,alpha188,alpha069,alpha011,alpha021,alpha162,alpha043,alpha045,alpha200,alpha178,alpha022,alpha109,alpha198,alpha117,alpha159,alpha158,alpha124,alpha205"
-if ! python3 run_alphas191_incremental.py --workers 8 --alpha "$ALPHA_LIST" --overwrite --universe "$UNIVERSE"; then
+if ! python3 run_alphas191_incremental.py --workers 4 --alpha "$ALPHA_LIST" --overwrite --universe "$UNIVERSE"; then
     echo "$LOG_PREFIX 错误: run_alphas191_incremental.py 执行失败"
     exit 1
 fi
@@ -126,7 +126,7 @@ echo "$LOG_PREFIX alpha 因子增量计算完毕（基于实时 panel）"
 # ---------------------------------------------------------------------------
 echo "$LOG_PREFIX [5/6] 执行 factor_cache_update.py 更新因子缓存..."
 cd "$PROJECT_DIR/factor_gen"
-if ! python3 factor_cache_update.py --dates latest --workers 8 --overwrite --universe "$UNIVERSE"; then
+if ! python3 factor_cache_update.py --dates latest --workers 4 --overwrite --universe "$UNIVERSE"; then
     echo "$LOG_PREFIX 错误: factor_cache_update.py 执行失败"
     exit 1
 fi

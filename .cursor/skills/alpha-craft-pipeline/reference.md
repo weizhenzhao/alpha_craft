@@ -20,7 +20,7 @@ workflow_* 返回 `{workflow, ok, steps:[...], ...}`，`ok` 全步成功才为 t
 
 - 聚宽基本面 → `data_daily/jq_fundamentals/基本面序列YYYYMMDD.csv`
 - date 优先级：start/end > last_days > today > last_days=1
-- 需要 `JQ_USER`/`JQ_PASSWORD`（默认值已在 steps.py 里 fallback，建议用环境变量覆盖）
+- 需要 `JQ_USER`/`JQ_PASSWORD`（可写在项目根 `jq_credentials.local.env`，或用环境变量）
 
 ## merge_panel(last_days=1, start?, end?, today=False, overwrite=True)
 
@@ -39,9 +39,10 @@ workflow_* 返回 `{workflow, ok, steps:[...], ...}`，`ok` 全步成功才为 t
 
 - `factor_cache_update.py` → `factor_cache/factor_values.parquet`
 - `dates` = `latest` 或 `YYYY-MM-DD,YYYY-MM-DD`
+- `latest`：只全量重算**最新交易日**；前一交易日若已在缓存则**仅回填 future_return**（不重算因子，避免历史持仓漂移）
 - **关键陷阱**：alpha CSV 缺失的日期，alpha 列会被 left join 成 NaN → `fillna(0)` → 全 0。
   调本 tool 前必须先 `alpha_incremental(target_date=...)` 补算。
-- 步骤：MAD 截断 → 行业/市值中性化 → 加辅助特征(成交量/换手/PE/市值/净利润/营收/净资产/动量/指数beta) → 追加
+- 步骤（重建日）：MAD 截断 → 行业/市值中性化 → 加辅助特征(成交量/换手/PE/市值/净利润/营收/净资产/动量/指数beta) → 追加
 
 ## predict(top=5, start_date="2025-01-01", end_date="2026-12-31", vol_lambda=0, future_days=1, out="data/predict_linear.csv")
 

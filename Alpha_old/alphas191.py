@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 from numpy import log
 from scipy.stats import rankdata
 from alphas import Alphas
@@ -138,6 +139,8 @@ class Alphas191(Alphas):
         self.vwap = df_data['vwap']  # 成交均价
         self.close_prev = df_data['close'].shift(1)#前一天收盘价        
         self.amount = df_data['amount']#交易额
+        self.pctChg = df_data.get('pctChg')#日涨跌幅，小数形式
+        self.turnover = df_data.get('turnover')#换手率，小数形式
         
         self.benchmark_open = df_data['benchmark_open']#指数开盘价series
         self.benchmark_close = df_data['benchmark_close']#指数收盘价series
@@ -157,7 +160,7 @@ class Alphas191(Alphas):
         cond2 = (self.close > Delay(self.close,1))
         cond3 = (self.close < Delay(self.close,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = 0
         part[cond2] = self.close - Min(self.low,Delay(self.close,1))
         part[cond3] = self.close - Max(self.high,Delay(self.close,1))
@@ -170,7 +173,7 @@ class Alphas191(Alphas):
         cond3 = ((Sum(self.close, 8)/8 + Std(self.close, 8)) == Sum(self.close, 2)/2)
         cond4 = (self.volume/Mean(self.volume, 20) >= 1)
         part = self.close.copy(deep=True) 
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = -1
         part[cond2] = 1
         part[cond3] = -1
@@ -202,7 +205,7 @@ class Alphas191(Alphas):
         ####(RANK(MAX(((RET < 0) ? STD(RET, 20) : CLOSE)^2),5))###
         cond = (self.returns < 0)
         part = self.returns.copy(deep=True) 
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = Std(self.returns, 20)
         part[~cond] = self.close
         part = part**2
@@ -247,7 +250,7 @@ class Alphas191(Alphas):
         cond2 = (self.close == Delay(self.close,5))
         cond3 = (self.close > Delay(self.close,5))
         part = self.close.copy(deep=True) 
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = (self.close-Delay(self.close,5))/Delay(self.close,5)
         part[cond2] = 0
         part[cond3] = (self.close-Delay(self.close,5))/self.close
@@ -270,11 +273,11 @@ class Alphas191(Alphas):
         ####SMA((CLOSE>DELAY(CLOSE,1)?STD(CLOSE,20):0),20,1) / (SMA((CLOSE>DELAY(CLOSE,1)?STD(CLOSE,20):0),20,1) + SMA((CLOSE<=DELAY(CLOSE,1)?STD(CLOSE,20):0),20,1))*100###
         cond = (self.close > Delay(self.close,1))
         part1 = self.close.copy(deep=True) 
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond] = Std(self.close,20)
         part1[~cond] = 0
         part2 = self.close.copy(deep=True) 
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[~cond] = Std(self.close,20)
         part2[cond] = 0
         
@@ -341,7 +344,7 @@ class Alphas191(Alphas):
         ####(((SUM(HIGH, 20) / 20) < HIGH) ? (-1 * DELTA(HIGH, 2)) : 0)
         cond = ((Sum(self.high, 20) / 20) < self.high)
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = -1 * Delta(self.high, 2)
         part[~cond] = 0
         
@@ -355,11 +358,11 @@ class Alphas191(Alphas):
         ####SUM((CLOSE>DELAY(CLOSE,1)?VOLUME:0),26)/SUM((CLOSE<=DELAY(CLOSE,1)?VOLUME:0),26)*100###
         cond = (self.close > Delay(self.close,1))
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond] = self.volume
         part1[~cond] = 0
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[~cond] = self.volume
         part2[cond] = 0
 
@@ -379,7 +382,7 @@ class Alphas191(Alphas):
         cond2 = (self.close < Delay(self.close,1))
         cond3 = (self.close == Delay(self.close,1))
         part = self.close.copy(deep=True) # pd.Series(np.zeros(self.close.shape))
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = self.volume
         part[cond2] = -self.volume
         part[cond3] = 0
@@ -410,11 +413,11 @@ class Alphas191(Alphas):
         ####SUM(((HIGH+LOW)>=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12) / (SUM(((HIGH+LOW)>=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12) + SUM(((HIGH+LOW)<=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12))
         cond = ((self.high + self.low) > (Delay(self.high,1) + Delay(self.low,1)))
         part1 = self.close.copy(deep=True) # pd.Series(np.zeros(self.close.shape))
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond] = 0
         part1[~cond] = Max(Abs(self.high - Delay(self.high,1)), Abs(self.low - Delay(self.low,1)))
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[~cond] = 0
         part2[cond] = Max(Abs(self.high - Delay(self.high,1)), Abs(self.low - Delay(self.low,1)))
         
@@ -424,11 +427,11 @@ class Alphas191(Alphas):
         ####SUM(((HIGH+LOW)<=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12)/(SUM(((HIGH+LOW)<=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12)+SUM(((HIGH+LOW)>=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12))-SUM(((HIGH+LOW)>=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12)/(SUM(((HIGH+LOW)>=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12)+SUM(((HIGH+LOW)<=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12))###
         cond = ((self.high + self.low) <= (Delay(self.high,1) + Delay(self.low,1)))
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond] = 0
         part1[~cond] = Max(Abs(self.high - Delay(self.high,1)), Abs(self.low - Delay(self.low,1)))
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[~cond] = 0
         part2[cond] = Max(Abs(self.high - Delay(self.high,1)), Abs(self.low - Delay(self.low,1)))
         
@@ -438,11 +441,11 @@ class Alphas191(Alphas):
         ####SUM(((HIGH+LOW)<=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12) / (SUM(((HIGH+LOW)<=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12)+SUM(((HIGH+LOW)>=(DELAY(HIGH,1)+DELAY(LOW,1))?0:MAX(ABS(HIGH-DELAY(HIGH,1)),ABS(LOW-DELAY(LOW,1)))),12))###
         cond = ((self.high + self.low) <= (Delay(self.high,1) + Delay(self.low,1)))
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond] = 0
         part1[~cond] = Max(Abs(self.high - Delay(self.high,1)), Abs(self.low - Delay(self.low,1)))
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[~cond] = 0
         part2[cond] = Max(Abs(self.high - Delay(self.high,1)), Abs(self.low - Delay(self.low,1)))
         
@@ -485,7 +488,7 @@ class Alphas191(Alphas):
         B = Rank((Rank(Corr(Sum(((self.high + self.low) / 2), 19),Sum(Mean(self.volume,40), 19), 13))**5))
         cond = (A < B)
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = 1
         part[~cond] = 0
         return part
@@ -507,7 +510,7 @@ class Alphas191(Alphas):
         cond2 = (self.close > Delay(self.close,1))
         cond3 = (self.close < Delay(self.close,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = 0
         part[cond2] = self.close - Min(self.low,Delay(self.close,1))
         part[cond3] = self.close - Max(self.low,Delay(self.close,1))
@@ -560,12 +563,12 @@ class Alphas191(Alphas):
         cond2 = (self.open >= Delay(self.open,1))
         
         DTM = self.close.copy(deep=True)
-        DTM.loc[:, :] = None
+        DTM.loc[:, :] = np.nan
         DTM[cond1] = 0
         DTM[~cond1] = Max((self.high-self.open),(self.open-Delay(self.open,1)))
         
         DBM = self.close.copy(deep=True)
-        DBM.loc[:, :] = None
+        DBM.loc[:, :] = np.nan
         DBM[cond2] = 0
         DBM[~cond2] = Max((self.open-self.low),(self.open-Delay(self.open,1)))
         
@@ -573,7 +576,7 @@ class Alphas191(Alphas):
         cond4 = (Sum(DTM,20)== Sum(DBM,20))
         cond5 = (Sum(DTM,20) < Sum(DBM,20))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond3] = (Sum(DTM,20)-Sum(DBM,20))/Sum(DTM,20)
         part[cond4] = 0
         part[cond5] = (Sum(DTM,20)-Sum(DBM,20))/Sum(DBM,20)
@@ -641,7 +644,7 @@ class Alphas191(Alphas):
         cond2 = (self.close < Delay(self.close,1))
         cond3 = (self.close == Delay(self.close,1))  
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = self.volume
         part[cond2] = 0
         part[cond3] = -self.volume 
@@ -658,7 +661,7 @@ class Alphas191(Alphas):
         cond2 = (A < 0.0)
         cond3 = ((0 <= A) & (A <= 0.25))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = -1
         part[cond2] = 1
         part[cond3] = -1*(self.close - Delay(self.close, 1))
@@ -692,7 +695,7 @@ class Alphas191(Alphas):
         ####SUM((OPEN>=DELAY(OPEN,1)?0:MAX((OPEN-LOW),(OPEN-DELAY(OPEN,1)))),20)###
         cond = (self.open >= Delay(self.open,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = 0
         part[~cond] = Max((self.open-self.low),(self.open-Delay(self.open,1)))
         return Sum(part, 20)
@@ -703,7 +706,7 @@ class Alphas191(Alphas):
         cond2 = (self.close < Delay(self.close,1))
         cond3 = (self.close == Delay(self.close,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond1] = self.volume
         part[cond2] = -1*self.volume
         part[cond3] = 0
@@ -725,7 +728,7 @@ class Alphas191(Alphas):
         ####((((DELTA((SUM(CLOSE, 100) / 100), 100) / DELAY(CLOSE, 100)) < 0.05) || ((DELTA((SUM(CLOSE, 100) / 100), 100) /DELAY(CLOSE, 100)) == 0.05)) ? (-1 * (CLOSE - TSMIN(CLOSE, 100))) : (-1 * DELTA(CLOSE, 3)))###
         cond = (Delta(Sum(self.close,100)/100, 100)/Delay(self.close, 100) <= 0.05)
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = -1 * (self.close - Tsmin(self.close, 100))
         part[~cond] = -1 * Delta(self.close, 3)
         return part
@@ -744,7 +747,7 @@ class Alphas191(Alphas):
         rank2 = Rank(Corr(Rank(((self.high * 0.1) + (self.vwap * 0.9))),Rank(self.volume), 11))
         cond = (rank1<rank2)
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = 1
         part[~cond] = 0
         return part
@@ -793,11 +796,11 @@ class Alphas191(Alphas):
         ####(SUM((CLOSE-DELAY(CLOSE,1)>0? CLOSE-DELAY(CLOSE,1):0),12) - SUM((CLOSE-DELAY(CLOSE,1)<0?ABS(CLOSE-DELAY(CLOSE,1)):0),12))/(SUM((CLOSE-DELAY(CLOSE,1)>0?CLOSE-DELAY(CLOSE,1):0),12) + SUM((CLOSE-DELAY(CLOSE,1)<0?ABS(CLOSE-DELAY(CLOSE,1)):0),12))*100     
         cond = (self.close-Delay(self.close,1) > 0)
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond] = self.close-Delay(self.close,1)
         part1[~cond] = 0
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[~cond] = Abs(self.close-Delay(self.close,1))
         part2[cond] = 0
         return (Sum(part1,12) - Sum(part2,12))/(Sum(part1,12) + Sum(part2,12))*100
@@ -848,7 +851,7 @@ class Alphas191(Alphas):
         B = Rank(Corr(self.low, self.volume,6))
         cond = (A < B)
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = -1
         part[~cond] = 0
         return part
@@ -874,11 +877,11 @@ class Alphas191(Alphas):
         A = (self.high+self.low+self.close)/3
         cond = (A > Delay(A,1))        
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond] = A*self.volume
         part1[~cond] = 0
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[~cond] = A*self.volume
         part2[cond] = 0
         return 100-(100/(1+Sum(part1,14)/Sum(part2,14)))
@@ -887,7 +890,7 @@ class Alphas191(Alphas):
         ####SUM((CLOSE-DELAY(CLOSE,1)<0?ABS(CLOSE-DELAY(CLOSE,1)):0),12)###
         cond = ((self.close-Delay(self.close,1)) < 0)
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = Abs(self.close-Delay(self.close,1))
         part[~cond] = 0
         return Sum(part, 12)
@@ -931,7 +934,7 @@ class Alphas191(Alphas):
         cond3 = ~cond1 & ~cond2       
         part0 = 16*(self.close + (self.close - self.open)/2 - Delay(self.open,1))
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond1] = A + B/2 + D/4
         part1[cond2] = B + A/2 + D/4
         part1[cond3] = C + D/4  
@@ -985,7 +988,7 @@ class Alphas191(Alphas):
         ####((RANK(CORR((OPEN), SUM(MEAN(VOLUME,60), 9), 6)) < RANK((OPEN - TSMIN(OPEN, 14)))) * -1)###
         cond = (Rank(Corr((self.open), Sum(Mean(self.volume,60), 9), 6)) < Rank((self.open - Tsmin(self.open, 14))))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = -1
         part[~cond] = 0
         return part
@@ -1014,7 +1017,7 @@ class Alphas191(Alphas):
         ####(((VWAP - MIN(VWAP, 16))) < (CORR(VWAP, MEAN(VOLUME,180), 18)))###
         cond = (((self.vwap - Tsmin(self.vwap, 16))) < (Corr(self.vwap, Mean(self.volume,180), 18)))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = 1
         part[~cond] = 0
         return part
@@ -1043,7 +1046,7 @@ class Alphas191(Alphas):
         ####SMA((CLOSE<=DELAY(CLOSE,1)?STD(CLOSE,20):0),20,1)###
         cond = (self.close<=Delay(self.close,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = Std(self.close,20)
         part[~cond] = 0
         return Sma(part, 20, 1)
@@ -1064,7 +1067,7 @@ class Alphas191(Alphas):
         ####SMA(( ((CLOSE>DELAY(CLOSE,1))?1/(CLOSE-DELAY(CLOSE,1)):1) - MIN( ((CLOSE>DELAY(CLOSE,1))?1/(CLOSE-DELAY(CLOSE,1)):1) ,12) )/(HIGH-LOW)*100,13,2)###
         cond = (self.close>Delay(self.close,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = 1/(self.close-Delay(self.close,1))
         part[~cond] = 1
 
@@ -1091,7 +1094,7 @@ class Alphas191(Alphas):
         ####SUM((CLOSE-DELAY(CLOSE,1)>0?CLOSE-DELAY(CLOSE,1):0),12)###
         cond = (self.close > Delay(self.close,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = self.close-Delay(self.close,1)
         part[~cond] = 0
         return Sum(part,12)
@@ -1120,11 +1123,11 @@ class Alphas191(Alphas):
         cond1 = ((LD>0) & (LD>HD))
         cond2 = ((HD>0) & (HD>LD)) 
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond1] = LD
         part1[~cond1] = 0
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[cond2] = HD
         part2[~cond2] = 0
         return Mean(Abs(Sum(part1,14)*100/Sum(TR,14)-Sum(part2,14)*100/Sum(TR,14))/(Sum(part1,14)*100/Sum(TR,14)+Sum(part2,14)*100/Sum(TR,14))*100,6)
@@ -1137,7 +1140,7 @@ class Alphas191(Alphas):
         ####SMA((CLOSE>DELAY(CLOSE,1)?STD(CLOSE,20):0),20,1)###
         cond = (self.close>Delay(self.close,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = Std(self.close,20)
         part[~cond] = 0
         return Sma(part,20,1)
@@ -1166,7 +1169,7 @@ class Alphas191(Alphas):
         ####((MEAN(VOLUME,20) < VOLUME) ? ((-1 * TSRANK(ABS(DELTA(CLOSE, 7)), 60)) * SIGN(DELTA(CLOSE, 7)) : (-1 *VOLUME)))
         cond = (Mean(self.volume,20) < self.volume)
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = (-1 * Tsrank(Abs(Delta(self.close, 7)), 60)) * Sign(Delta(self.close, 7)) 
         part[~cond] = -1 * self.volume
         return part
@@ -1202,11 +1205,11 @@ class Alphas191(Alphas):
         cond1 = ((LD>0) & (LD>HD))
         cond2 = ((HD>0) & (HD>LD)) 
         part1 = self.close.copy(deep=True)
-        part1.loc[:, :] = None
+        part1.loc[:, :] = np.nan
         part1[cond1] = LD
         part1[~cond1] = 0
         part2 = self.close.copy(deep=True)
-        part2.loc[:, :] = None
+        part2.loc[:, :] = np.nan
         part2[cond2] = HD
         part2[~cond2] = 0
         return (Mean(Abs(Sum(part1,14)*100/Sum(TR,14)-Sum(part2,14)*100/Sum(TR,14))/(Sum(part1,14)*100/Sum(TR,14)+Sum(part2,14)*100/Sum(TR,14))*100,6)+Delay(Mean(Abs(Sum(part1,14)*100/Sum(TR,14)-Sum(part2,14)*100/Sum(TR,14))/(Sum(part1,14)*100/Sum(TR,14)+Sum(part2,14)*100/Sum(TR,14))*100,6),6))/2
@@ -1215,7 +1218,7 @@ class Alphas191(Alphas):
         ####SUM((OPEN<=DELAY(OPEN,1)?0:MAX((HIGH-OPEN),(OPEN-DELAY(OPEN,1)))),20)###
         cond = (self.open<=Delay(self.open,1))
         part = self.close.copy(deep=True)
-        part.loc[:, :] = None
+        part.loc[:, :] = np.nan
         part[cond] = 0
         part[~cond] = Max((self.high-self.open),(self.open-Delay(self.open,1)))
         return Sum(part,20) 
@@ -1307,6 +1310,130 @@ class Alphas191(Alphas):
     def alpha205(self):   # target_ic: IC -0.0544
         ####Log((high + low + close) / (3 * vwap + 1e-6))###
         return Log((self.high + self.low + self.close) / (3 * self.vwap + 1e-6))
+
+    def alpha206(self):   # 上下影线_反: 上影线强看多 (东吴2020上下影线因子取反)
+        ####Rank((high - Max(open, close)) / close) - Rank((Min(open, close) - low) / close)###
+        return Rank((self.high - Max(self.open, self.close)) / self.close) - Rank((Min(self.open, self.close) - self.low) / self.close)
+
+    def alpha207(self):   # 振幅_20d: 低振幅波动看多 (开源2020振幅因子的隐藏结构)
+        ####-1 * Rank(Std((high - low) / close, 20))###
+        return -1 * Rank(Std((self.high - self.low) / self.close, 20))
+
+    def alpha208(self):   # APB_5d_mean20: 低价放量买压因子
+        ####MEAN(LOG(MEAN((high+low+close)/3,5) / VWAP((high+low+close)/3,volume,5)),20)###
+        price = (self.high + self.low + self.close) / 3
+        equal_mean = price.rolling(5, min_periods=5).mean()
+        dollar = price * self.volume
+        volume_mean = (
+            dollar.rolling(5, min_periods=5).sum()
+            / self.volume.rolling(5, min_periods=5).sum()
+        )
+        apb = Log(equal_mean / volume_mean.replace(0, np.nan))
+        return apb.rolling(20, min_periods=20).mean().replace([np.inf, -np.inf], np.nan)
+
+    def alpha209(self):   # AMP_IDEAL_20_LAM6: 高/低价格状态振幅差
+        ####mean(amplitude | price_rank>=0.6, 20) - mean(amplitude | price_rank<0.6, 20)####
+        if self.pctChg is None or self.turnover is None:
+            raise ValueError("alpha209 requires pctChg and turnover panels")
+
+        close = self.close
+        high = self.high
+        low = self.low
+        volume = self.volume
+        turnover = self.turnover
+
+        finite_quote = (
+            close.notna()
+            & close.gt(0)
+            & high.notna()
+            & low.notna()
+            & high.ge(low)
+            & low.gt(0)
+        )
+        suspended = (
+            volume.isna()
+            | volume.le(0)
+            | turnover.isna()
+            | turnover.le(0)
+        )
+
+        # Board/date-aware price-limit thresholds. pctChg is a fractional return.
+        codes = close.columns.astype(str).str.strip()
+        dates = pd.to_datetime(close.index)
+        star = np.asarray(codes.str.startswith("688"))[None, :]
+        gem = np.asarray(codes.str.startswith(("300", "301")))[None, :]
+        bse = np.asarray(codes.str.match(r"^[48]"))[None, :]
+        code_threshold = np.where(star, 0.20, np.where(bse, 0.30, 0.10))
+        gem_after_2020 = gem & (
+            np.asarray(dates >= pd.Timestamp("2020-08-24"))[:, None]
+        )
+        threshold = pd.DataFrame(
+            np.where(gem_after_2020, 0.20, code_threshold),
+            index=close.index,
+            columns=close.columns,
+        )
+
+        limit_up = self.pctChg.notna() & self.pctChg.ge(threshold - 0.001)
+        limit_down = self.pctChg.notna() & self.pctChg.le(-threshold + 0.001)
+        one_word = finite_quote & (
+            (high - low) <= np.maximum(1e-10, close * 1e-8)
+        )
+        one_word_limit = one_word & (limit_up | limit_down)
+        valid = finite_quote & ~suspended & ~one_word_limit
+
+        # Preserve the source rule: the day after an unavailable calendar day is
+        # also unavailable for this signal.
+        effective = valid & valid.shift(1, fill_value=False)
+        enough_obs = effective.rolling(20, min_periods=1).sum() >= 10
+        rank = (
+            close.where(effective)
+            .rolling(20, min_periods=10)
+            .rank(pct=True, method="average")
+        )
+        rank = rank.where(effective & enough_obs)
+
+        amplitude = ((high - low) / low).replace([np.inf, -np.inf], np.nan)
+        high_mean = (
+            amplitude.where(effective & rank.ge(0.6))
+            .rolling(20, min_periods=1)
+            .mean()
+        )
+        low_mean = (
+            amplitude.where(effective & rank.lt(0.6))
+            .rolling(20, min_periods=1)
+            .mean()
+        )
+        return (high_mean - low_mean).where(rank.notna())
+
+    def alpha210(self):   # COIN_TEAM_20: 球队硬币修正反转因子 (开源2022个股动量效应的识别及球队硬币因子)
+        ####sum over {interday,intraday,overnight} of 0.5*(sign(cross_std-std)*mean20 + rolling20(sign(cross_dturn-dturn)*ret))####
+        if self.turnover is None:
+            raise ValueError("alpha210 requires turnover panel")
+
+        close = self.close
+        open_ = self.open
+        turnover = self.turnover
+        window = 20
+
+        interday = close.pct_change(fill_method=None)
+        intraday = close / open_ - 1
+        overnight = open_ / close.shift(1) - 1
+        dturn = turnover - turnover.shift(1)
+        cross_dturn = dturn.mean(axis=1).values[:, None]
+
+        def _revise(ret):
+            # 波动翻转：低波动("硬币"型)的动量均值取反，高波动("球队"型)保持
+            std = ret.rolling(window, min_periods=window).std()
+            avg = ret.rolling(window, min_periods=window).mean()
+            vol_reverse = avg * np.sign(std.mean(axis=1).values[:, None] - std.values)
+            # 换手翻转：换手变化量低于截面均值的当日收益取反，再取 20 日均值
+            turn_reverse = (
+                ret * np.sign(cross_dturn - dturn.values)
+            ).rolling(window, min_periods=window).mean()
+            return 0.5 * (vol_reverse + turn_reverse)
+
+        factor = _revise(interday) + _revise(intraday) + _revise(overnight)
+        return factor.replace([np.inf, -np.inf], np.nan)
 
 if __name__ == '__main__':
     year = '2025'

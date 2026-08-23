@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -51,7 +52,15 @@ ALPHA_LIST = (
 
 
 def _jq_env() -> dict:
-    """Inherit current env + JQ credentials with the same fallbacks as the shell scripts."""
+    """Inherit current env + JQ credentials（读 jq_credentials.local.env，环境变量优先）。"""
+    try:
+        dd = os.path.join(BASE_DIR, "data_daily")
+        if dd not in sys.path:
+            sys.path.insert(0, dd)
+        from jq_common import load_jq_credentials  # noqa: E402
+        load_jq_credentials()
+    except Exception:
+        pass
     env = os.environ.copy()
     env["JQ_USER"] = env.get("JQ_USER", "")
     env["JQ_PASSWORD"] = env.get("JQ_PASSWORD", "")
@@ -202,7 +211,7 @@ def merge_panel(last_days=None, start=None, end=None, today=False, overwrite=Tru
     return _run("merge_panel", cmd, BASE_DIR)
 
 
-def alpha_incremental(target_date: Optional[str] = None, overwrite=True, workers=16) -> StepResult:
+def alpha_incremental(target_date: Optional[str] = None, overwrite=True, workers=4) -> StepResult:
     cmd = [PYTHON, "run_alphas191_incremental.py", "--workers", str(workers), "--alpha", ALPHA_LIST]
     if target_date:
         cmd += ["--target-date", target_date]
@@ -211,7 +220,7 @@ def alpha_incremental(target_date: Optional[str] = None, overwrite=True, workers
     return _run("alpha_incremental", cmd, os.path.join(BASE_DIR, "factor_gen"))
 
 
-def cache_update(dates="latest", overwrite=True, workers=16) -> StepResult:
+def cache_update(dates="latest", overwrite=True, workers=4) -> StepResult:
     cmd = [PYTHON, "factor_cache_update.py", "--dates", dates, "--workers", str(workers)]
     if overwrite:
         cmd.append("--overwrite")

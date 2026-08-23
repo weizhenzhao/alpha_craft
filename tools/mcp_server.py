@@ -50,7 +50,7 @@ def merge_panel(last_days: int | None = 1, start: str | None = None, end: str | 
 
 
 @mcp.tool()
-def alpha_incremental(target_date: str | None = None, overwrite: bool = True, workers: int = 16) -> dict:
+def alpha_incremental(target_date: str | None = None, overwrite: bool = True, workers: int = 4) -> dict:
     """增量计算 alpha191 因子（run_alphas191_incremental.py）。125 个因子 + alpha205。
 
     target_date 指定时只算那一天；overwrite=True 覆盖同日已有因子行（盘中同日行情变化时用）。
@@ -59,10 +59,12 @@ def alpha_incremental(target_date: str | None = None, overwrite: bool = True, wo
 
 
 @mcp.tool()
-def cache_update(dates: str = "latest", overwrite: bool = True, workers: int = 16) -> dict:
+def cache_update(dates: str = "latest", overwrite: bool = True, workers: int = 4) -> dict:
     """增量更新 factor_cache/factor_values.parquet（factor_cache_update.py）。
 
-    dates='latest' 或 'YYYY-MM-DD,YYYY-MM-DD'。overwrite=True 覆盖已有日期重算。
+    dates='latest' 或 'YYYY-MM-DD,YYYY-MM-DD'。
+    latest：只全量重算最新交易日；前一交易日若已在缓存则仅回填 future_return（不重算因子，避免历史持仓漂移）。
+    overwrite=True 时强制覆盖重算最新交易日（仍不影响前一日的因子冻结回填）。
     注意：alpha CSV 缺失的日期，alpha 列会被填 0（即 2026-07-10 全 0 的根因）——
     调本工具前请先调 alpha_incremental 补算对应日期。
     """

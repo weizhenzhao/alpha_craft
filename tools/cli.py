@@ -72,12 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("alpha-incremental", help="增量计算 alpha191 因子")
     sp.add_argument("--date", default=None, help="目标日期 YYYY-MM-DD (--target-date)")
     sp.add_argument("--no-overwrite", action="store_true")
-    sp.add_argument("--workers", type=int, default=16)
+    sp.add_argument("--workers", type=int, default=4)
 
     sp = sub.add_parser("cache-update", help="增量更新 factor_cache")
     sp.add_argument("--dates", default="latest")
     sp.add_argument("--no-overwrite", action="store_true")
-    sp.add_argument("--workers", type=int, default=16)
+    sp.add_argument("--workers", type=int, default=4)
 
     sp = sub.add_parser("predict", help="收益预测 → data/predict/predict_linear.csv")
     sp.add_argument("--top", type=int, default=5)
