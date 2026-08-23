@@ -1,0 +1,80 @@
+# XGBoost 升级改动计划（linear → xgb）
+
+> 状态：**计划稿，待决策** · 编写：2026-08-22
+> 目标：在现有 `rolling_train.py` / `factor_predict.py` / `factor_cache_*` 框架下，将截面回归模型从 Ridge 线性升级为 XGBoost，以捕捉因子间非线性/交互效应，并保持全流程可回退。
+
+## 一、宏观：为什么升级、预期收益与风险
+
+### 1.1 现状
+- 生产模型：`rolling_train.py --model linear`，逐月滚动窗口（250 日）Ridge 回归，135 特征（125 alpha + 10 辅助），预测未来 1 日收益。
+- 已验证：线性模型 2025~2026.8 台账模拟年化 37.9%（N=2 持仓），同期指数 +20.9%。
+
+### 1.2 升级动机
+- 125 个 alpha 多为量价因子，存在大量**非线性阈值效应**（如动量在涨跌停附近失效）与**因子交互**（量价配合、动量×波动），线性模型无法表达。
+- 业界（华泰/东方多因子系列、Qlib baseline）普遍报告 GBDT 在 A 股日频截面预测上 RankIC 相对线性有 5%~15% 相对提升，但**过拟合风险同步上升**，必须配严格的时序验证。
+
+### 1.3 预期收益（保守估计，需实验验证）
+- RankIC：0.055 → 0.060~0.065
+- 台账模拟年化（N=2）：+3~8pct
+- 风险：小样本（250 日 × ~300 只 = 7.5 万样本）下树模型易记忆噪声；特征重要性集中于 2~3 个因子导致稳定性下降。
+
+## 二、微观：具体改动点
+
+### 2.1 `rolling_train.py`（核心改动）
+
+| # | 改动 | 细节 |
+|---|------|------|
+| 1 | 新增 `--model xgb` 分支 | 与现有 `linear` 并列，互不影响 |
+| 2 | 训练窗口 | linear 用 250 日；xgb 默认 **500 日**（树模型需更多样本），提供 `--xgb-window 500` |
+| 3 | 时序 early stopping | 训练集内再切最后 60 日为验证集（walk-forward，无未来数据），`early_stopping_rounds=50`，`n_estimators` 上限 1000 |
+| 4 | 超参默认值 | `max_depth=4, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8, min_child_weight=50, reg_lambda=5, tree_method=hist`（保守防过拟合） |
+| 4b | 超参网格（可选） | `--xgb-search`：depth∈{3,4,5} × lr∈{0.03,0.05,0.1}，共 9 组按验证集 RankIC 选优，默认关（训练时间 ×9） |
+| 5 | 特征标准化 | 树模型**不需要**标准化；但保留按日截面 rank 化选项 `--xgb-rank-features`（业界常用，截面 rank 比裸值更稳） |
+| 6 | lifecycle 因子筛选 | xgb 模式下默认**不做**生命周期剔除（lifecycle 基于线性 IC，对树意义不同），用特征重要性替代监控 |
+| 7 | 权重保存 | `rolling_weights.json` 增加 `"model": "xgb"`、`"best_iteration"`、`"feature_importances"` 字段；xgb 模型序列化到 `factor_cache_{universe}/models_xgb/{cohort}.json`（原生 JSON 格式，跨版本兼容） |
+| 8 | 特征列对齐 | 保持 `model_feature_columns` 机制不变，防止因子池漂移导致线上/线下不一致 |
+
+### 2.2 `factor_predict.py`
+
+- 新增 `--model xgb`：从 `models_xgb/{cohort}.json` 加载 `Booster`，`predict()` 输出与 linear 相同格式的 `predicted_future_return` 列。
+- 输出 CSV 命名 `predict_{universe}_xgb.csv`，与 linear 并存，方便 A/B 对比。
+- 缺失值处理：xgb 原生支持 NaN，predict 路径不再强制 `fillna(0)`（linear 需要），改为保留 NaN 让树自行处理。
+
+### 2.3 评估与对照（验收标准）
+
+新增 `factor_gen/compare_models.py`（或扩展现有 `scripts/compare_rolling_ic_newfactors.py`）：
+1. **RankIC 对比**：逐月滚动 RankIC（linear vs xgb），t 检验差值显著性；
+2. **台账模拟对比**：用 `portfolio_simulator.py --model xgb --holding-days 2` 跑同一时段，比较年化/夏普/回撤；
+3. **分年度稳定性**：2025H1/2025H2/2026H1 分段指标，防止 xgb 只在单段行情占优；
+4. **特征重要性审计**：输出 top20 重要因子，若 CR5>40% 需人工复核（集中度过高=脆弱）。
+
+**上线判定**（建议门槛，可调）：
+- 滚动 RankIC 均值 xgb ≥ linear + 10%（相对值）；
+- 台账模拟年化 xgb ≥ linear；
+- 分段无任何一段 RankIC 落后 linear 超过 15%。
+
+### 2.4 工程与流程改动
+
+- `daily_pipeline.sh`：xgb 训练/预测作为**并行影子流程**（不影响 linear 生产），凌晨 cron 顺序执行 linear 后追加 xgb（预估 +8~15 分钟）。
+- `requirements.txt`：加 `xgboost>=2.0`。
+- 缓存体积：每 cohort xgb JSON 约 1~5MB，20 个月度 cohort ≈ 100MB 内，可接受。
+- 回退方案：`--model linear` 路径零改动，出问题直接切回，`rolling_weights.json` 的 `model` 字段可判断各 cohort 用了哪个模型。
+
+## 三、实施步骤（批准后）
+
+1. `rolling_train.py` 加 `--model xgb` 分支 + 模型序列化（~200 行改动）
+2. `factor_predict.py` 加 xgb 预测路径（~80 行）
+3. 全量重训：`python3 factor_gen/rolling_train.py --universe csi300 --all --start 2025-01-01 --workers 4 --model xgb`
+4. 影子预测：`factor_predict.py --model xgb --out data/predict/predict_csi300_xgb.csv`
+5. 对照评估 + 出报告 `docs/xgb_vs_linear_report.md`
+6. （决策点）达标则替换生产 `--future-days` 建议仍从 N=2 开始跑影子盘
+
+## 四、风险清单
+
+| 风险 | 缓解 |
+|------|------|
+| 小样本过拟合 | 500 日窗口 + early stopping + 保守超参 + 分段验收 |
+| 特征重要性过度集中 | CR5 监控 + `colsample_bytree` |
+| 训练时间上升 | `tree_method=hist` + workers 并行，单 cohort <60s |
+| 与 linear 结果不可比 | 同 cohort 同特征列，只换模型，其他口径全对齐 |
+| xgboost 版本兼容 | 模型存 JSON 格式（2.x 系列内可移植），锁定版本号 |
