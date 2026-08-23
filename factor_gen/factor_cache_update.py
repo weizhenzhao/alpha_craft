@@ -11,6 +11,10 @@
 典型日流程:
   run_alphas191_incremental.py  →  factor_cache_update.py --dates latest  →  factor_predict.py
 
+latest 行为:
+  - 只对「最新交易日」做全量特征工程（缺则追加；--overwrite 则覆盖重算）
+  - 对「前一交易日」若已在缓存中，仅回填 future_return，不重算因子（冻结历史持仓信号）
+
 用法:
   python3 factor_cache_update.py --dates latest
   python3 factor_cache_update.py --last-days 3
@@ -34,6 +38,8 @@ import pandas as pd
 try:
     from factor_gen.factor_calculate import compute_future_return, load_and_prepare_data
     from factor_gen.factor_predict import _get_factor_values_path
+    from factor_gen.apb_alpha import APB_EXPRESSION, compute_apb_alpha, merge_apb_values
+    from factor_gen.amp_alpha import AMP_EXPRESSION, compute_amp_alpha, merge_amp_values
     from factor_gen.factor_train_raw import (
         FACTOR_CACHE_DIR,
         _clip_X_by_mad,
@@ -50,6 +56,8 @@ try:
 except ImportError:
     from factor_calculate import compute_future_return, load_and_prepare_data
     from factor_predict import _get_factor_values_path
+    from apb_alpha import APB_EXPRESSION, compute_apb_alpha, merge_apb_values
+    from amp_alpha import AMP_EXPRESSION, compute_amp_alpha, merge_amp_values
     from factor_train_raw import (
         FACTOR_CACHE_DIR,
         _clip_X_by_mad,
@@ -112,47 +120,150 @@ def resolve_target_dates(
     dates_arg: str | None,
     last_days: int | None,
     skip_existing: bool,
-) -> tuple[list[pd.Timestamp], set[pd.Timestamp]]:
+) -> tuple[list[pd.Timestamp], set[pd.Timestamp], list[pd.Timestamp]]:
     """解析待更新交易日列表。
 
-    返回 (targets, force_overwrite_dates)。
+    返回 (rebuild_targets, force_overwrite_dates, backfill_fr_dates)。
 
-    latest 模式（默认，即不传 --dates/--last-days 或 --dates latest）：取最后 2 个交易日，
-    并把它们加入 force_overwrite_dates，确保前一交易日的 future_return 能用最新交易日
-    收盘价回填——compute_future_return 用 shift(-1) 取次日收盘，只算末日时 df 里没有次日
-    必为 NaN，且 latest 模式从不回填前一天。强制覆盖倒数两天可让前一天的 future_return
-    在次日数据到达后被补回，同时避免追加产生重复行。
+    latest 模式（默认，即不传 --dates/--last-days 或 --dates latest）：
+      - 末日 T：缺失或 --overwrite 时全量重算特征；
+      - 前一交易日 T-1：若已在缓存中，**只回填 future_return**（不重算因子，避免历史持仓漂移）；
+        若 T-1 不在缓存，则并入 rebuild。
+      这样既能在次日收盘价到齐后补回 T-1 的标签，又不会覆盖 T-1 的因子值。
 
-    显式 --dates / --last-days：行为不变，force_overwrite_dates 为空。
+    显式 --dates / --last-days：全部走全量重算；backfill_fr_dates 为空。
+    force_overwrite_dates 仅作用于 rebuild 写入（删除旧行再追加）。
     """
     all_dates = get_trading_dates_from_data(data_csv)
     if not all_dates:
         raise ValueError(f"行情 CSV 无有效交易日: {data_csv}")
 
     force_overwrite: set[pd.Timestamp] = set()
+    backfill_fr: list[pd.Timestamp] = []
+    latest_mode = False
+
     if dates_arg and dates_arg.lower() != 'latest':
         targets = [pd.Timestamp(d.strip()).normalize() for d in dates_arg.split(',') if d.strip()]
     elif last_days is not None and last_days > 0:
         targets = all_dates[-last_days:]
     else:
-        # latest：取最后 2 个交易日，强制覆盖以回填前一交易日的 future_return
-        targets = all_dates[-2:] if len(all_dates) >= 2 else list(all_dates)
-        force_overwrite = {pd.Timestamp(d).normalize() for d in targets}
+        latest_mode = True
+        targets = []  # 下面按 T / T-1 拆分
 
-    if skip_existing:
-        try:
-            path, fmt = _get_factor_values_path(cache_dir)
-            if fmt == 'parquet':
-                existing = pd.read_parquet(path, columns=['dt'])
-            else:
-                existing = pd.read_csv(path, encoding='utf-8-sig', usecols=['dt'])
-            existing_dates = set(pd.to_datetime(existing['dt']).dt.normalize())
-            # force_overwrite 的日期必须重算（即使已存在），其余按 skip_existing 跳过
-            targets = [d for d in targets if d not in existing_dates or d in force_overwrite]
-        except FileNotFoundError:
-            pass
+    existing_dates: set[pd.Timestamp] = set()
+    try:
+        path, fmt = _get_factor_values_path(cache_dir)
+        if fmt == 'parquet':
+            existing = pd.read_parquet(path, columns=['dt'])
+        else:
+            existing = pd.read_csv(path, encoding='utf-8-sig', usecols=['dt'])
+        existing_dates = set(pd.to_datetime(existing['dt']).dt.normalize())
+    except FileNotFoundError:
+        pass
 
-    return targets, force_overwrite
+    if latest_mode:
+        t_last = pd.Timestamp(all_dates[-1]).normalize()
+        t_prev = pd.Timestamp(all_dates[-2]).normalize() if len(all_dates) >= 2 else None
+
+        # 末日：缺则算；--overwrite（skip_existing=False）时强制重算
+        if t_last not in existing_dates or not skip_existing:
+            targets.append(t_last)
+            force_overwrite.add(t_last)
+
+        if t_prev is not None:
+            if t_prev in existing_dates:
+                # 已有因子：只回填次日收益，冻结持仓信号
+                backfill_fr.append(t_prev)
+            elif t_prev not in existing_dates:
+                # 缓存缺口：不得不全量补算 T-1
+                targets.append(t_prev)
+                force_overwrite.add(t_prev)
+
+        # 去重保序
+        seen: set[pd.Timestamp] = set()
+        uniq: list[pd.Timestamp] = []
+        for d in targets:
+            if d not in seen:
+                seen.add(d)
+                uniq.append(d)
+        targets = uniq
+        return targets, force_overwrite, backfill_fr
+
+    if skip_existing and existing_dates:
+        # 显式日期：已存在则跳过（除非调用方传了 overwrite→skip_existing=False）
+        targets = [d for d in targets if d not in existing_dates]
+
+    return targets, force_overwrite, backfill_fr
+
+
+def backfill_future_return_in_cache(
+    cache_dir: str,
+    data_csv: str,
+    dates: list[pd.Timestamp],
+    *,
+    dry_run: bool = False,
+) -> dict:
+    """仅更新已有缓存行的 future_return，不改动任何因子列。
+
+    用行情全表按股票 shift(-1) 重算次日收益，写回指定交易日。
+    """
+    path, fmt = _get_factor_values_path(cache_dir)
+    if fmt != 'parquet':
+        raise ValueError(f"当前仅支持 parquet 回填，请先将 {path} 转为 parquet")
+
+    date_set = {pd.Timestamp(d).normalize() for d in dates}
+    t0 = time.time()
+    existing = pd.read_parquet(path)
+    read_sec = time.time() - t0
+    dt_norm = pd.to_datetime(existing['dt']).dt.normalize()
+    mask = dt_norm.isin(date_set)
+    n_rows = int(mask.sum())
+    if n_rows == 0:
+        return {
+            'path': path,
+            'dates': [pd.Timestamp(d).strftime('%Y-%m-%d') for d in dates],
+            'rows_updated': 0,
+            'fr_filled': 0,
+            'read_sec': read_sec,
+        }
+
+    df_full = load_and_prepare_data(data_csv)
+    df_full = df_full.sort_values(['代码', 'dt']).copy()
+    df_full['_fr'] = compute_future_return(df_full)
+    src = df_full[['dt', '代码', '_fr']].copy()
+    src['dt'] = pd.to_datetime(src['dt']).dt.normalize()
+    src['代码'] = src['代码'].astype(str)
+    lookup = src.set_index(['dt', '代码'])['_fr']
+
+    idx = existing.index[mask]
+    keys = list(
+        zip(
+            pd.to_datetime(existing.loc[idx, 'dt']).dt.normalize(),
+            existing.loc[idx, '代码'].astype(str),
+        )
+    )
+    new_fr = pd.Series([lookup.get(k, np.nan) for k in keys], index=idx)
+    old_fr = existing.loc[idx, 'future_return']
+    n_filled = int((old_fr.isna() & new_fr.notna()).sum())
+    n_changed = int(((old_fr.fillna(1e9) - new_fr.fillna(1e9)).abs() > 1e-12).sum())
+
+    stats = {
+        'path': path,
+        'dates': [pd.Timestamp(d).strftime('%Y-%m-%d') for d in dates],
+        'rows_updated': n_rows,
+        'fr_filled': n_filled,
+        'fr_changed': n_changed,
+        'fr_still_nan': int(new_fr.isna().sum()),
+        'read_sec': read_sec,
+    }
+    if dry_run:
+        return stats
+
+    existing.loc[idx, 'future_return'] = new_fr.values
+    t1 = time.time()
+    existing.to_parquet(path, index=False)
+    stats['write_sec'] = time.time() - t1
+    return stats
 
 
 def load_alpha_values_for_dates(
@@ -198,6 +309,7 @@ def load_alpha_values_for_dates(
 def build_processed_features(
     df: pd.DataFrame,
     *,
+    df_history: pd.DataFrame | None = None,
     valid_exprs: list[tuple[int, str]],
     alpha_dir: str,
     base_dir: str,
@@ -273,6 +385,40 @@ def build_processed_features(
     else:
         print(f"  警告: 未找到 {betas_path}，跳过指数残差 b1 特征")
 
+    custom_expected = [
+        (idx, expr)
+        for idx, expr in valid_exprs
+        if expr in {APB_EXPRESSION, AMP_EXPRESSION}
+    ]
+    custom_missing = [item for item in custom_expected if item not in expr_records]
+    if len(expr_records) + len(custom_missing) != len(valid_exprs):
+        raise ValueError(
+            f"特征列数 {len(expr_records) + len(custom_missing)} 与 "
+            f"alpha_expressions.json ({len(valid_exprs)}) 不一致；"
+            f"仅支持长回看补充 {APB_EXPRESSION} 和 {AMP_EXPRESSION}"
+        )
+    if custom_missing:
+        if df_history is None:
+            raise ValueError("自定义研究因子增量更新需要传入目标日之前的历史行情")
+        calculators = {
+            APB_EXPRESSION: (compute_apb_alpha, merge_apb_values),
+            AMP_EXPRESSION: (compute_amp_alpha, merge_amp_values),
+        }
+        target_dates = sorted(set(pd.to_datetime(df['dt']).dt.normalize()))
+        for alpha_idx, expression in custom_missing:
+            compute_values, merge_values = calculators[expression]
+            rows = compute_values(df_history, target_dates=target_dates)
+            values = merge_values(df, rows)
+            work = df_work.loc[df.index].copy()
+            work['_custom_research_value'] = values.values
+            neutralized = neutralize_by_industry_and_mcap(
+                work, '_custom_research_value', '行业类型', '总市值(万元)', 'dt'
+            )
+            X = X.copy()
+            X[f'alpha_{alpha_idx}'] = neutralized.values
+            expr_records.append((alpha_idx, expression))
+            print(f"  已用长回看窗口计算 {expression} → alpha_{alpha_idx}")
+
     if len(expr_records) != len(valid_exprs):
         raise ValueError(
             f"特征列数 {len(expr_records)} 与 alpha_expressions.json ({len(valid_exprs)}) 不一致，"
@@ -283,10 +429,10 @@ def build_processed_features(
     factor_df = df.loc[idx, ['dt', '代码']].copy()
     factor_df = factor_df.join(X.loc[idx], how='left')
     factor_df['future_return'] = df.loc[idx, 'future_return'].values
-    # 行业类型 / 总市值：中性化时已算好(df_work)，写入 parquet 供下游(可视化/选股)使用
+    # 行业类型：中性化时已算好(df_work)，写入 parquet 供下游(可视化/选股)使用。
+    # 总市值(万元) 不写入：与 factor_train_raw.save_factor_cache 的全量 schema 对齐
+    # （UI 市值从 predict csv / jq panel 读取，历史缓存无此列，写入会导致 schema 校验拒绝）。
     factor_df['行业类型'] = df_work.loc[factor_df.index, '行业类型'].values
-    if '总市值(万元)' in df_work.columns:
-        factor_df['总市值(万元)'] = df_work.loc[factor_df.index, '总市值(万元)'].values
     return factor_df, X.loc[idx]
 
 
@@ -314,10 +460,14 @@ def append_factor_values(
     else:
         n_drop = 0
 
-    new_rows = new_rows.reindex(columns=existing.columns)
-    for col in existing.columns:
-        if col not in new_rows.columns:
-            new_rows[col] = np.nan
+    if list(new_rows.columns) != list(existing.columns):
+        missing = [c for c in existing.columns if c not in new_rows.columns]
+        extra = [c for c in new_rows.columns if c not in existing.columns]
+        raise ValueError(
+            '增量特征 schema 与缓存不一致，已拒绝写入 '
+            f'(missing={missing[:5]}, extra={extra[:5]}, '
+            f'new={len(new_rows.columns)}列, cache={len(existing.columns)}列)'
+        )
     new_rows = new_rows[existing.columns]
 
     combined = pd.concat([existing, new_rows], ignore_index=True)
@@ -352,7 +502,7 @@ def main():
                         help='更新最近 N 个交易日（覆盖 --dates latest）')
     parser.add_argument('--overwrite', action='store_true',
                         help='目标日期已存在时覆盖重算（默认跳过已有日期）')
-    parser.add_argument('--workers', type=int, default=16, help='MAD/中性化并行进程数')
+    parser.add_argument('--workers', type=int, default=4, help='MAD/中性化并行进程数（默认 4，适配 8GB 内存）')
     parser.add_argument('--no-mad', action='store_true', help='禁用 MAD 截断')
     parser.add_argument('--mad-k', type=float, default=3.0, help='MAD 截断系数')
     parser.add_argument('--seed', type=int, default=42, help='随机种子')
@@ -381,10 +531,30 @@ def main():
     valid_exprs = load_valid_exprs_from_cache(cache_dir)
     linear_meta = load_linear_weights_meta(cache_dir)
     n_coef = len(linear_meta.get('coef', []))
-    if n_coef != len(valid_exprs):
+    mfc = list(linear_meta.get('model_feature_columns') or [])
+    expr_cols = {f"alpha_{idx}" for idx, _ in valid_exprs}
+    # 允许缓存列多于固定线性入模列（如 指数残差b1 仅作滚动候选、in_model=False）
+    if mfc:
+        if len(mfc) != n_coef:
+            raise ValueError(
+                f"linear_weights 的 coef ({n_coef}) 与 model_feature_columns ({len(mfc)}) 不一致，"
+                "请先重新运行 factor_train_raw"
+            )
+        missing = [c for c in mfc if c not in expr_cols]
+        if missing:
+            raise ValueError(
+                f"linear_weights.model_feature_columns 含缓存中不存在的列 {missing[:5]}…，"
+                "请先重新运行 factor_train_raw"
+            )
+    elif n_coef != len(valid_exprs):
         raise ValueError(
             f"linear_weights 系数数 ({n_coef}) 与 alpha_expressions ({len(valid_exprs)}) 不一致，"
             "请先重新运行 factor_train_raw"
+        )
+    if n_coef != len(valid_exprs):
+        print(
+            f"  提示: 固定线性入模 {n_coef} 列，缓存特征 {len(valid_exprs)} 列"
+            f"（差额为未入模特征，可继续增量更新）"
         )
     # 中性化方法一致性：当前代码用行业+市值联合中性化，旧缓存（序贯两步法）
     # 缺 neutralize_method 字段，需重训否则因子值与权重不匹配。
@@ -397,22 +567,41 @@ def main():
         )
     print(f"  universe: {universe}")
     print(f"  缓存目录: {cache_dir}")
-    print(f"  因子数量: {len(valid_exprs)}（与 linear_weights 一致）")
+    print(f"  缓存特征: {len(valid_exprs)}（固定线性入模 {n_coef}）")
     print(f"  中性化方法: {cached_method}")
 
-    target_dates, force_overwrite = resolve_target_dates(
+    target_dates, force_overwrite, backfill_fr_dates = resolve_target_dates(
         data_csv=data_csv,
         cache_dir=cache_dir,
         dates_arg=None if args.last_days else args.dates,
         last_days=args.last_days,
         skip_existing=not args.overwrite,
     )
+
+    if backfill_fr_dates:
+        bf_str = ', '.join(pd.Timestamp(d).strftime('%Y-%m-%d') for d in backfill_fr_dates)
+        print(f"\n[0/3] 回填 future_return（不重算因子）: {bf_str}")
+        bf_stats = backfill_future_return_in_cache(
+            cache_dir, data_csv, backfill_fr_dates, dry_run=args.dry_run,
+        )
+        print(
+            f"  {'将' if args.dry_run else '已'}更新 {bf_stats['rows_updated']} 行: "
+            f"新填 NaN→值 {bf_stats['fr_filled']}，数值变化 {bf_stats.get('fr_changed', 0)}，"
+            f"仍为 NaN {bf_stats['fr_still_nan']}"
+            + (f"（写盘 {bf_stats['write_sec']:.1f}s）" if 'write_sec' in bf_stats else "")
+        )
+
     if not target_dates:
+        if backfill_fr_dates:
+            print("\n" + "=" * 60)
+            print("完成（仅回填 future_return，无新特征日）")
+            print("=" * 60)
+            return
         print("  无需更新：目标日期均已存在于 factor_values")
         return
 
     date_str = ', '.join(pd.Timestamp(d).strftime('%Y-%m-%d') for d in target_dates)
-    print(f"  待更新交易日 ({len(target_dates)}): {date_str}")
+    print(f"  待全量重算交易日 ({len(target_dates)}): {date_str}")
 
     print("\n[1/3] 加载行情...")
     t0 = time.time()
@@ -442,6 +631,7 @@ def main():
 
     factor_df, _ = build_processed_features(
         df,
+        df_history=df_full,
         valid_exprs=valid_exprs,
         alpha_dir=alpha_dir,
         base_dir=base_dir,
@@ -460,8 +650,7 @@ def main():
         print(f"    {pd.Timestamp(d).date()}: {n} 只股票, future_return NaN={fr_na}")
 
     print("\n[3/3] 写入 factor_values...")
-    # latest 模式强制覆盖倒数两天（force_overwrite）以回填前一天 future_return；
-    # 其余日期仅在 --overwrite 时覆盖
+    # latest：force_overwrite 通常只有末日；显式 --overwrite 时覆盖本次 rebuild 的全部日期
     overwrite_set = (target_set if args.overwrite else set()) | force_overwrite
     if not args.overwrite:
         # 新日期追加；若 cache 不存在则报错

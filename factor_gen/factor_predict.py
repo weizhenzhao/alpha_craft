@@ -22,7 +22,7 @@
 
   python3 factor_predict.py --last-days 25 --top 5 --out data/linear.csv --vol-lambda 0.01 --future-days 1
 
-  python3 factor_predict.py  --top 5 --start-date 2025-01-01  --end-date 2026-12-31 --vol-lambda 0 --future-days 1 --out data/predict_csi500_linear.csv --universe csi500
+  python3 factor_gen/factor_predict.py  --top 5 --start-date 2025-01-01  --end-date 2026-12-31 --vol-lambda 0 --future-days 1 --out data/predict_csi300_linear.csv --universe csi300
 
   python3 factor_predict.py  --top 5 --start-date 2025-01-01  --end-date 2025-12-31 --vol-lambda 0  --future-days 1  --out data/predict_linear.csv
   
@@ -30,6 +30,8 @@
 
 
 """
+
+from __future__ import annotations
 
 import os
 import sys
@@ -67,8 +69,8 @@ FILTER_UNBUYABLE = True
 # Regime-aware 因子权重乘数（按状态×风格类别）
 # bull: 动量加权，均值回归降权；sideways: 均值回归加权，动量降权；bear: 空仓（不查表）
 REGIME_WEIGHT_MULTIPLIER = {
-    'bull':       {'momentum': 1.2, 'mean_reversion': 0.5, 'volatility': 0.8, 'volume_price': 1.0, 'liquidity': 1.0, 'other': 0.8},
-    'sideways':   {'momentum': 0.6, 'mean_reversion': 1.3, 'volatility': 1.0, 'volume_price': 1.0, 'liquidity': 1.0, 'other': 1.1},
+    'bull':       {'momentum': 1.2, 'mean_reversion': 0.5, 'volatility': 0.8, 'volume_price': 1.0, 'liquidity': 1.0, 'fundamental': 1.0, 'other': 0.8},
+    'sideways':   {'momentum': 0.6, 'mean_reversion': 1.3, 'volatility': 1.0, 'volume_price': 1.0, 'liquidity': 1.0, 'fundamental': 1.0, 'other': 1.1},
 }
 
 
@@ -128,7 +130,7 @@ def build_regime_aware_predictor(predict_fn, name_map: dict, category_map: dict)
 
 
 # ===== 方案 B（MASTER 风格）：市场引导门控 =====
-# 用学习到的门控网络根据市场状态向量 m_t 动态生成 6 个类别权重，
+# 用学习到的门控网络根据市场状态向量 m_t 动态生成各类别权重，
 # 温和乘到固定 coef 上做调节：pred = X @ (coef * gate[cat_i]) + intercept
 def build_gate_predictor(predict_fn, gate_weights: dict, msv_df: pd.DataFrame):
     """包装 predict_fn，用温和门控调节固定 coef（coef 全局主导）。
@@ -143,8 +145,8 @@ def build_gate_predictor(predict_fn, gate_weights: dict, msv_df: pd.DataFrame):
       3. 按类别展开到 135 维：gate_per_factor[i] = gate[cat_i]
       4. pred = X @ (coef * gate_per_factor) + intercept  （coef 主导，门控温和调节）
     """
-    W = np.array(gate_weights['W'], dtype=np.float64)      # (D, 6)
-    b = np.array(gate_weights['b'], dtype=np.float64)      # (6,)
+    W = np.array(gate_weights['W'], dtype=np.float64)      # (D, n_cats)
+    b = np.array(gate_weights['b'], dtype=np.float64)      # (n_cats,)
     cat_idx = np.array(gate_weights['cat_idx'], dtype=np.int64)  # (n_coef,)
     feats = gate_weights['features']
     GATE_SCALE = float(gate_weights.get('gate_scale', 0.5))
@@ -179,10 +181,10 @@ def build_gate_predictor(predict_fn, gate_weights: dict, msv_df: pd.DataFrame):
 
 
 # ===== 方案 B：类别聚合（不依赖 coef） =====
-# regime 直接控制 6 个类别的权重，类别内因子等权平均 z-score
+# regime 直接控制 7 个类别的权重，类别内因子等权平均 z-score
 REGIME_CATEGORY_WEIGHT = {
-    'bull':       {'momentum': 0.35, 'mean_reversion': 0.15, 'volatility': 0.10, 'volume_price': 0.20, 'liquidity': 0.10, 'other': 0.10},
-    'sideways':   {'momentum': 0.15, 'mean_reversion': 0.35, 'volatility': 0.10, 'volume_price': 0.20, 'liquidity': 0.10, 'other': 0.10},
+    'bull':       {'momentum': 0.35, 'mean_reversion': 0.15, 'volatility': 0.10, 'volume_price': 0.20, 'liquidity': 0.10, 'fundamental': 0.05, 'other': 0.05},
+    'sideways':   {'momentum': 0.15, 'mean_reversion': 0.35, 'volatility': 0.10, 'volume_price': 0.20, 'liquidity': 0.10, 'fundamental': 0.05, 'other': 0.05},
 }
 
 
@@ -192,7 +194,7 @@ def build_category_aggregate_predictor(predict_fn, name_map: dict, category_map:
     流程：
       1. 用 predict_fn.prepare() 得到标准化 z-score（与训练时一致的标准化）
       2. 把 135 个因子按 category_map 分组
-      3. 类别内等权平均 → 6 个类别得分
+      3. 类别内等权平均 → 各类别得分
       4. pred = Σ(weight[regime][c] × score_c)
 
     返回函数 category_predict(factor_df, regime) -> pd.Series
@@ -262,7 +264,7 @@ def load_unbuyable_stocks(data_csv: str, dates: list) -> dict:
     df['dt'] = pd.to_datetime(df['dt'].astype(str).str[:10])
     pct = df['涨跌幅(%)'].astype(str).str.replace('%', '', regex=False).str.replace(',', '')
     df['_pct'] = pd.to_numeric(pct, errors='coerce')
-    agg_parts = [df.groupby(['dt', '代码'], as_index=False)['_pct'].agg(_pct_min='min', _pct_max='max')]
+    agg_parts = [df.groupby(['dt', '代码'], as_index=False).agg(_pct_min=('_pct', 'min'), _pct_max=('_pct', 'max'))]
     if '成交量(万股)' in df.columns:
         df['_vol'] = pd.to_numeric(df['成交量(万股)'], errors='coerce').fillna(0)
         agg_parts.append(df.groupby(['dt', '代码'], as_index=False)['_vol'].max().rename(columns={'_vol': '_vol'}))
@@ -381,9 +383,10 @@ def load_linear_weights(cache_dir: str) -> dict:
         return json.load(f)
 
 
-def load_rolling_weights(cache_dir: str) -> dict | None:
-    """加载滚动训练权重 rolling_weights.json。返回 {cohorts: [...], scale_mode, ...} 或 None。"""
-    path = os.path.join(cache_dir, 'rolling_weights.json')
+def load_rolling_weights(cache_dir: str, model: str = "linear") -> dict | None:
+    """加载滚动训练权重。model=xgb 读 rolling_weights_xgb.json，否则 rolling_weights.json。"""
+    fname = "rolling_weights_xgb.json" if model == "xgb" else "rolling_weights.json"
+    path = os.path.join(cache_dir, fname)
     if not os.path.exists(path):
         return None
     with open(path, 'r', encoding='utf-8') as f:
@@ -458,6 +461,106 @@ def build_rolling_predictor(
     predict.coef_cols = latest_fn.coef_cols
     predict.cohort_fns = cohort_fns
     predict.active_cohort = active_cohort
+    return predict, all_alpha_cols
+
+
+def _load_xgb_booster(path: str):
+    try:
+        import xgboost as xgb
+    except ImportError as e:
+        raise ImportError("请安装 xgboost: pip install xgboost") from e
+    booster = xgb.Booster()
+    booster.load_model(path)
+    booster.set_param({"nthread": 1})
+    return booster
+
+
+def build_rolling_xgb_predictor(
+    rolling_weights: dict,
+    scaling_params: dict,
+    cache_dir: str,
+    name_map: dict | None = None,
+):
+    """滚动 XGB 预测：标准化与线性 rolling 相同，拟合器用各 cohort 的 booster。"""
+    import xgboost as xgb
+    cohorts = rolling_weights.get('cohorts', [])
+    if not cohorts:
+        raise ValueError("rolling_weights_xgb.json 无 cohort")
+    cohorts = sorted(cohorts, key=lambda c: c['cohort_date'])
+    cohort_dates = [pd.Timestamp(c['cohort_date']) for c in cohorts]
+    cohort_fns = {}
+    for c in cohorts:
+        cols = list(c.get('model_feature_columns') or [])
+        if not cols:
+            raise ValueError(f"cohort {c.get('cohort_date')} 无 model_feature_columns")
+        rel = c.get("model_file")
+        if not rel:
+            raise ValueError(f"cohort {c.get('cohort_date')} 无 model_file")
+        booster_path = rel if os.path.isabs(rel) else os.path.join(cache_dir, rel)
+        if not os.path.exists(booster_path):
+            raise FileNotFoundError(f"XGB booster 不存在: {booster_path}")
+        booster = _load_xgb_booster(booster_path)
+        lp = {
+            'coef': [0.0] * len(cols),
+            'intercept': 0.0,
+            'scale_mode': c.get('scale_mode', 'daily_cross_section'),
+            'global_scale_columns': c.get('global_scale_columns') or {},
+            'rolling_scale_columns': c.get('rolling_scale_columns') or [],
+            'per_stock_rolling_columns': [],
+            'rolling_scale_window': 20,
+            'rolling_scale_min_periods': 10,
+            'model_feature_columns': cols,
+        }
+        lin_fn, _ = build_linear_predictor(scaling_params, lp, None, None, name_map)
+
+        def _make_fn(prepare, bst, feat_names):
+            def predict_one(factor_df: pd.DataFrame) -> pd.Series:
+                X_model = prepare(factor_df)
+                dmat = xgb.DMatrix(X_model.values, feature_names=feat_names)
+                pred = bst.predict(dmat)
+                return pd.Series(pred, index=factor_df.index)
+            predict_one.prepare = prepare
+            predict_one.coef = np.zeros(len(feat_names))
+            predict_one.intercept = 0.0
+            predict_one.coef_cols = feat_names
+            predict_one.booster = bst
+            return predict_one
+        cohort_fns[pd.Timestamp(c['cohort_date'])] = (_make_fn(lin_fn.prepare, booster, cols), c)
+
+    latest_date = cohort_dates[-1]
+    latest_fn, latest_c = cohort_fns[latest_date]
+    all_alpha_cols = sorted(
+        [c for c in scaling_params if c.startswith('alpha_') and c[6:].isdigit()],
+        key=lambda x: int(x.split('_')[1])
+    )
+
+    def active_cohort(d):
+        d = pd.Timestamp(d).normalize()
+        pick = None
+        for cd in cohort_dates:
+            if cd <= d:
+                pick = cd
+            else:
+                break
+        if pick is None:
+            pick = cohort_dates[0]
+        return pick
+
+    def predict(factor_df: pd.DataFrame) -> pd.Series:
+        out = pd.Series(np.nan, index=factor_df.index, dtype=float)
+        for d, group in factor_df.groupby('dt'):
+            cd = active_cohort(d)
+            fn, _ = cohort_fns[cd]
+            out.loc[group.index] = fn(group).values
+        return out
+
+    predict.prepare = latest_fn.prepare
+    predict.coef = latest_fn.coef
+    predict.intercept = latest_fn.intercept
+    predict.coef_cols = latest_fn.coef_cols
+    predict.cohort_fns = cohort_fns
+    predict.active_cohort = active_cohort
+    predict.model_type = "xgb"
     return predict, all_alpha_cols
 
 
@@ -1029,7 +1132,8 @@ def main():
     parser.add_argument('--cache-dir', type=str, default=None,
                         help=f'缓存目录，默认 <项目根>/{FACTOR_CACHE_DIR}')
     parser.add_argument('--out', type=str, default=None,
-                        help='预测结果输出路径（CSV），保存到 data/ 下')
+                        help='预测结果输出路径（CSV），保存到 data/ 下；默认按 universe/model/rolling 自动命名，'
+                             '如 predict_csi300_linear.csv（滚动）/ predict_csi300_linear_fixed.csv（固定权重）')
     parser.add_argument('--data-csv', type=str, default=None,
                         help='行情 CSV 路径（用于读取股票简称）')
     parser.add_argument('--last-days', type=int, default=1,
@@ -1093,10 +1197,12 @@ def main():
                         help='universe: csi800|csi300|csi500（默认 csi800，读 ALPHA_UNIVERSE）。'
                              '决定默认 cache_dir/data_csv/out/index 路径。')
     parser.add_argument('--rolling', dest='rolling', action='store_true', default=None,
-                        help='使用滚动训练权重 rolling_weights.json（月度重训、|IC|>0.02 筛因子）。'
-                             '默认：rolling_weights.json 存在时自动启用。')
+                        help='使用滚动训练权重。linear 读 rolling_weights.json，--model xgb 读 rolling_weights_xgb.json。'
+                             '默认：对应文件存在时自动启用。')
     parser.add_argument('--no-rolling', dest='rolling', action='store_false',
                         help='禁用滚动训练，退回固定线性权重 linear_weights.json')
+    parser.add_argument('--model', default='linear', choices=['linear', 'xgb'],
+                        help='滚动模型：linear=rolling_weights.json（默认）；xgb=rolling_weights_xgb.json')
     args = parser.parse_args()
 
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1110,7 +1216,9 @@ def main():
     default_out = fp["predict_out"] if fp else None
 
     print("=" * 60)
-    print(f"因子预测（线性回归权重）  universe={universe}")
+    model_kind = args.model
+    title = "XGBoost 滚动权重" if model_kind == "xgb" else "线性回归权重"
+    print(f"因子预测（{title}）  universe={universe}")
     print("=" * 60)
     print(f"  cache_dir: {cache_dir}")
     print(f"  data_csv: {data_csv}")
@@ -1151,29 +1259,73 @@ def main():
     # 2. 加载线性权重，构建预测函数
     print("\n[2/4] 加载模型权重...")
     scaling_params = load_scaling_params(cache_dir)
-    # 滚动训练优先：rolling_weights.json 存在且未显式禁用则启用
-    rolling_weights = load_rolling_weights(cache_dir)
+    # 滚动训练优先：对应 model 的权重文件存在且未显式禁用则启用
+    rolling_weights = load_rolling_weights(cache_dir, model=model_kind)
     use_rolling = args.rolling if args.rolling is not None else (rolling_weights is not None)
     if use_rolling and rolling_weights is None:
-        print(f"  ⚠️ 未找到 rolling_weights.json，回退固定线性权重；可运行 factor_gen/rolling_train.py 生成")
+        miss = "rolling_weights_xgb.json" if model_kind == "xgb" else "rolling_weights.json"
+        hint = "python3 factor_gen/rolling_train.py --model xgb" if model_kind == "xgb" else "python3 factor_gen/rolling_train.py"
+        print(f"  ⚠️ 未找到 {miss}，回退固定线性权重；可运行 {hint} 生成")
         use_rolling = False
+        model_kind = "linear"
     if use_rolling and (args.gate or args.regime_aware):
         print(f"  [rolling] 滚动训练模式不使用 gate/regime 门控（已按要求移除），--gate/--regime-aware 被忽略")
+
+    # 输出文件按 滚动/固定权重（及模型类型）区分，避免互相覆盖：
+    #   滚动:   predict_csi300_linear.csv / predict_csi300_xgb.csv（csi800 滚动保持 predict_linear.csv）
+    #   固定:   predict_csi300_linear_fixed.csv / predict_csi300_xgb_fixed.csv
+    # 显式传 --out 时完全按用户指定，不做改写。
+    if not args.out:
+        if default_out:
+            stem, ext = os.path.splitext(os.path.basename(default_out))
+        else:
+            stem, ext = f"predict_{universe}", ".csv"
+        # jq_common 的默认名固定为 _linear；按实际模型替换/追加模型名
+        if model_kind == "xgb":
+            stem = stem[:-len("_linear")] + "_xgb" if stem.endswith("_linear") else stem + "_xgb"
+        if not use_rolling:
+            stem += "_fixed"
+        args.out = f"{stem}{ext}"
+        print(f"  输出文件: data/predict/{args.out}（{'滚动' if use_rolling else '固定'}权重, model={model_kind}）")
+
     scale_per_stock = None
     name_map = load_alpha_names(cache_dir)
     if use_rolling:
         n_coh = len(rolling_weights.get('cohorts', []))
         first = rolling_weights['cohorts'][0]['cohort_date']
         last = rolling_weights['cohorts'][-1]['cohort_date']
+        tws = [c.get("train_win") for c in rolling_weights.get("cohorts", []) if c.get("train_win")]
+        tw_top = rolling_weights.get("train_win")
+        tw_set = sorted(set(tws)) if tws else ([tw_top] if tw_top else [])
+        mc = rolling_weights.get("max_corr")
+        tw_msg = ",".join(str(x) for x in tw_set) if tw_set else "未知(旧文件未记录)"
+        extra = f"model={model_kind}, train_win={tw_msg}日"
+        if mc is not None:
+            extra += f", max_corr={mc}"
+        if len(tw_set) > 1:
+            extra += "  ⚠️ 各 cohort 训练窗口不一致，多半是 --all 未覆盖旧权重"
         print(f"  滚动训练模式: {n_coh} 个 cohort ({first} ~ {last})，逐日选最近 cohort 预测")
-        predict_fn, alpha_cols = build_rolling_predictor(rolling_weights, scaling_params, name_map)
-        model_n = len(rolling_weights['cohorts'][-1].get('model_feature_columns') or [])
-        print(f"  最新 cohort 截距: {rolling_weights['cohorts'][-1]['intercept']:.6f}, 入选因子: {model_n} 个")
-        linear_params = {'intercept': rolling_weights['cohorts'][-1]['intercept'],
-                         'coef': rolling_weights['cohorts'][-1]['coef'],
-                         'scale_mode': 'daily_cross_section',
-                         'model_feature_columns': rolling_weights['cohorts'][-1].get('model_feature_columns') or [],
-                         'sector_post_filter': {}}
+        print(f"  {extra}")
+        last_c = rolling_weights['cohorts'][-1]
+        model_n = len(last_c.get('model_feature_columns') or [])
+        if model_kind == "xgb" or last_c.get("model_type") == "xgb":
+            predict_fn, alpha_cols = build_rolling_xgb_predictor(
+                rolling_weights, scaling_params, cache_dir, name_map)
+            print(f"  最新 cohort XGB, 入选因子: {model_n} 个, file={last_c.get('model_file')}")
+            linear_params = {'intercept': 0.0,
+                             'coef': [0.0] * model_n,
+                             'scale_mode': 'daily_cross_section',
+                             'model_feature_columns': last_c.get('model_feature_columns') or [],
+                             'sector_post_filter': {},
+                             'model_type': 'xgb'}
+        else:
+            predict_fn, alpha_cols = build_rolling_predictor(rolling_weights, scaling_params, name_map)
+            print(f"  最新 cohort 截距: {last_c['intercept']:.6f}, 入选因子: {model_n} 个")
+            linear_params = {'intercept': last_c['intercept'],
+                             'coef': last_c['coef'],
+                             'scale_mode': 'daily_cross_section',
+                             'model_feature_columns': last_c.get('model_feature_columns') or [],
+                             'sector_post_filter': {}}
     else:
         linear_params = load_linear_weights(cache_dir)
         if linear_params.get('scale_mode') == 'per_stock':
@@ -1213,7 +1365,7 @@ def main():
                 gate_weights = _json.load(_f)
             msv_df = pd.read_csv(msv_path)
             predict_fn = build_gate_predictor(predict_fn, gate_weights, msv_df)
-            print(f"  [gate] 市场引导门控已启用（温和+coef主导）：{len(gate_weights['features'])} 维市场状态 → 6 类别权重（gate=1+0.5*tanh, 范围[0.5,1.5], 乘到 coef 上）")
+            print(f"  [gate] 市场引导门控已启用（温和+coef主导）：{len(gate_weights['features'])} 维市场状态 → {len(gate_weights['categories'])} 类别权重（gate=1+0.5*tanh, 范围[0.5,1.5], 乘到 coef 上）")
             # 打印几个日期的 gate 分布供参考
             _gate_lookup = predict_fn.gate_lookup
             _cats = gate_weights['categories']
@@ -1222,7 +1374,7 @@ def main():
             if _sample_dts:
                 _d0 = _sample_dts[len(_sample_dts)//2]
                 _gpf = _gate_lookup[_d0]  # 135 维（按类别展开后的门控权重）
-                # 还原 6 类别权重（取每个类别第一个因子的 gpf）
+                # 还原各类别权重（取每个类别第一个因子的 gpf）
                 _cat_w = {}
                 for ci, cn in enumerate(_cats):
                     mask = _cat_idx == ci

@@ -18,8 +18,9 @@ from factor_gen.factor_predict import (
 )
 cache = os.path.join(BASE, "factor_cache")
 
-CATS = ["momentum", "mean_reversion", "volatility", "volume_price", "liquidity", "other"]
+CATS = ["momentum", "mean_reversion", "volatility", "volume_price", "liquidity", "fundamental", "other"]
 cat2idx = {c: i for i, c in enumerate(CATS)}
+_OTHER_IDX = cat2idx["other"]
 
 factor_df = load_factor_values(cache)
 factor_df["dt"] = pd.to_datetime(factor_df["dt"])
@@ -40,7 +41,7 @@ coef_cols = predict_fn.coef_cols  # 135 个因子列顺序
 cat_idx = np.zeros(len(coef_cols), dtype=np.int64)
 for i, col in enumerate(coef_cols):
     fname = name_map.get(col, col)
-    cat_idx[i] = cat2idx.get(cat_map.get(fname, "other"), 5)
+    cat_idx[i] = cat2idx.get(cat_map.get(fname, "other"), _OTHER_IDX)
 print(f"coef: {len(coef)}, coef_cols: {len(coef_cols)}, 类别分布: {dict(zip(*np.unique(cat_idx, return_counts=True)))}")
 
 # 训练集: 2025年前
@@ -76,8 +77,9 @@ M_all = np.array([dt_to_m[d] for d in unique_train_dts], dtype=np.float32)  # (N
 
 # PyTorch 门控训练：温和门控 gate = 1 + 0.5*tanh(M@W + b), 范围 [0.5, 1.5]
 D = len(feat_names)
-W = torch.zeros(D, 6, requires_grad=True)
-b = torch.zeros(6, requires_grad=True)
+N_CATS = len(CATS)
+W = torch.zeros(D, N_CATS, requires_grad=True)
+b = torch.zeros(N_CATS, requires_grad=True)
 coef_t = torch.tensor(coef)
 intercept_t = torch.tensor(intercept)
 cat_idx_t = torch.tensor(cat_idx)
@@ -96,7 +98,7 @@ GATE_SCALE = 0.5  # gate = 1 + 0.5*tanh(...), 范围 [0.5, 1.5]，温和调整�
 for ep in range(EPOCHS):
     opt.zero_grad()
     # 温和门控：gate ∈ [0.5, 1.5]，初始 W=0 时 gate=1（退回纯线性）
-    gate_all = 1.0 + GATE_SCALE * torch.tanh(M_t @ W + b)  # (N_days, 6)
+    gate_all = 1.0 + GATE_SCALE * torch.tanh(M_t @ W + b)  # (N_days, N_CATS)
     gpf_all = gate_all[:, cat_idx_t]  # (N_days, 135) 按类别展开
     gpf_per_row = gpf_all[day_id_t]  # (N_total, 135)
     pred = (X_t * gpf_per_row) @ coef_t + intercept_t  # coef 主导，门控温和调节

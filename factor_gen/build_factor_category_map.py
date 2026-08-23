@@ -1,15 +1,16 @@
-"""因子风格归类：把 125 个 Alpha191 + 10 辅助特征按公式语义归类。
+"""因子风格归类：把 Alpha191 + 辅助特征按公式语义归类。
 
 输出 factor_cache/factor_category_map.csv，列：
   factor, category, description
 
-类别（6 类）：
+类别（7 类）：
   momentum       动量/趋势
   mean_reversion 均值回归/超跌
   volatility      波动/振幅
   volume_price    量价关系
   liquidity       流动性/换手
-  other           其他（beta/规模/估值/基本面/复合）
+  fundamental     基本面/规模/估值/beta
+  other           其他（无法干净归入以上类别的复合公式）
 """
 from __future__ import annotations
 import csv
@@ -55,7 +56,7 @@ ALPHA_CATEGORY = {
     "alpha180": "volume_price",  # 复杂量价
     "alpha171": "mean_reversion",  # 收盘位置+开盘幂加权
     "alpha185": "mean_reversion",  # -1*(1-open/close)^2 实体相对大小
-    "alpha154": "other",       # cond判断vwap
+    "alpha154": "volume_price",  # cond判断 vwap-16日低点 vs 量价corr（vwap×均量）
     # === mean_reversion 均值回归/超跌 ===
     "alpha031": "mean_reversion",  # (close-MA12)/MA12
     "alpha046": "mean_reversion",  # (MA3+MA6+MA12+MA24)/(4*close)
@@ -159,43 +160,46 @@ ALPHA_CATEGORY = {
     "alpha145": "liquidity",  # (MA9vol-MA26vol)/MA12vol
     "alpha155": "liquidity",  # sma量MACD
     "alpha168": "liquidity",  # -1*vol/MA20vol 缩量
-    # === other 其他（beta/规模/估值/基本面/复合）===
-    "alpha013": "other",  # (high*low)^0.5-vwap
-    "alpha021": "other",  # Regbeta(MA6,sequence)
-    "alpha022": "other",  # sma(偏离MA6-延迟)
-    "alpha025": "other",  # 复杂rank×250日收益
-    "alpha035": "other",  # 复杂decay
-    "alpha038": "other",  # 创20日新高时-1*delta(high,2)
-    "alpha041": "other",  # -1*rank(max(delta(vwap,3),5))
-    "alpha055": "other",  # 复杂ATR
-    "alpha058": "other",  # count(close>prev,20)/20
-    "alpha069": "other",  # DTM/DBM 复杂
-    "alpha075": "other",  # 个股vs指数
-    "alpha081": "other",  # sma(vol,21)
-    "alpha103": "other",  # (20-lowday)/20*100
-    "alpha129": "other",  # sum(下跌日|收益|,12)
-    "alpha137": "other",  # 复杂ATR
-    "alpha146": "other",  # 复杂收益偏离
-    "alpha152": "other",  # 复杂MACD
-    "alpha157": "other",  # 复杂rank
-    "alpha159": "other",  # 复杂偏离
-    "alpha160": "other",  # 下跌时std
-    "alpha164": "other",  # 复杂sma
-    "alpha166": "other",  # 偏度
+    "alpha208": "volume_price",  # APB_5d_mean20 log(等权均价/量加权均价)平滑
+    "alpha209": "volatility",  # 高/低价格状态振幅差 AMP_IDEAL_20_LAM6
+    "alpha210": "mean_reversion",  # COIN_TEAM_20 球队硬币修正反转(波动翻转+换手翻转)
+    # === 以下为按公式语义细分后的原 other 类 ===
+    "alpha013": "volume_price",  # (high*low)^0.5-vwap 价格中枢vs vwap 偏离
+    "alpha021": "momentum",      # Regbeta(MA6,sequence) 均线趋势斜率
+    "alpha022": "mean_reversion",# sma(偏离MA6变化) 均值回归偏离动量
+    "alpha025": "mean_reversion",# 复杂rank×250日收益 超跌反转复合
+    "alpha035": "volume_price",  # 复杂decay delta(open) vs 量价corr
+    "alpha038": "momentum",      # 创20日新高时-1*delta(high,2) 新高回落
+    "alpha041": "mean_reversion",# -1*rank(tsmax(delta(vwap,3),5)) vwap过度上行反转
+    "alpha055": "volatility",    # 复杂ATR
+    "alpha058": "momentum",      # count(close>prev,20)/20 上涨日占比
+    "alpha069": "momentum",      # DTM/DBM 上下行力量对比
+    "alpha075": "momentum",      # 大盘下跌日个股收阳占比（逆势强度）
+    "alpha081": "liquidity",     # sma(vol,21) 成交量水平
+    "alpha103": "mean_reversion",# (20-lowday)/20*100 距20日低点位置（低位=高值）
+    "alpha129": "volatility",    # sum(下跌日|收益|,12) 下行波动累积
+    "alpha137": "volatility",    # 复杂ATR
+    "alpha146": "mean_reversion",# 复杂收益偏离（收益偏离其长均线）
+    "alpha152": "momentum",      # 复杂MACD（9日收益动量的均线差）
+    "alpha157": "momentum",      # 复杂rank 嵌套(-1*delta(close,5))动量+延迟动量
+    "alpha159": "mean_reversion",# 复杂偏离（收盘距6/12/24日区间的位置）
+    "alpha160": "volatility",    # 下跌时std
+    "alpha164": "volatility",    # 复杂sma 上涨日收益倒数/(high-low)
+    "alpha166": "mean_reversion",# 偏度（负偏=下跌极端）
 }
 
 # 辅助特征分类
 AUX_CATEGORY = {
     "成交量(万股)": "liquidity",
     "换手率(%)": "liquidity",
-    "PE市盈率": "other",       # 估值
-    "总市值(万元)": "other",    # 规模
-    "净利润": "other",          # 基本面
-    "营业收入": "other",        # 基本面
-    "净资产": "other",          # 基本面
+    "PE市盈率": "fundamental",   # 估值
+    "总市值(万元)": "fundamental", # 规模
+    "净利润": "fundamental",      # 基本面
+    "营业收入": "fundamental",    # 基本面
+    "净资产": "fundamental",      # 基本面
     "个股动量_5d": "momentum",
     "个股动量_20d": "momentum",
-    "指数残差b1": "other",      # beta
+    "指数残差b1": "fundamental",  # beta
 }
 
 # 因子描述（关键因子）
@@ -258,5 +262,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 

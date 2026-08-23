@@ -12,6 +12,8 @@
 3. data/中证800(000906.SH)-历史成分.xlsx：同花顺全球一级（仅补充缺失代码）
 """
 
+from __future__ import annotations
+
 import os
 import warnings
 import pandas as pd

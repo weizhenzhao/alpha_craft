@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """CSV 增量追加工具：优先只追加一行，必要时回退全量重排。"""
 
+from __future__ import annotations
+
 import os
 
 import pandas as pd
