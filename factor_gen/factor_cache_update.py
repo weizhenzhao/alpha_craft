@@ -364,13 +364,8 @@ def build_processed_features(
         for col, values in results:
             X[col] = values
 
-    has_sector_breadth = any(
-        e.startswith('板块涨跌幅_') or e.startswith('板块上涨家数占比_')
-        for _, e in valid_exprs
-    )
     X, expr_records = add_extra_factors(
         df, X, expr_records, base_dir, industry_categories=industry_categories,
-        include_sector_breadth=has_sector_breadth,
     )
     X, expr_records = add_index_market_factors(df, X, expr_records, base_dir, excel_path=index_excel)
 

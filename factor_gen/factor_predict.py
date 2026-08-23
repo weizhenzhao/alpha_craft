@@ -869,8 +869,6 @@ def run_prediction_with_vol_lambda(
     ret_nd: pd.DataFrame = None,
     future_days: int = 1,
     unbuyable_map: dict = None,
-    sector_filter_config=None,
-    sector_momentum_lookup: pd.DataFrame = None,
     base_dir: str = None,
 ) -> tuple:
     """给定 vol_lambda 运行预测，返回 (combined_df, metrics_dict)。
@@ -879,18 +877,9 @@ def run_prediction_with_vol_lambda(
     future_days: 评估时排除最后 N 天（未来 N 日收益未出）。
     unbuyable_map: {dt: set(代码)} 信号日 T 当日涨跌停/停牌（来自 load_unbuyable_stocks，不含 T+1）。"""
     unbuyable_map = unbuyable_map or {}
-    try:
-        from sector_post_filter import SectorPostFilterConfig, apply_sector_momentum_filter
-    except ImportError:
-        from factor_gen.sector_post_filter import SectorPostFilterConfig, apply_sector_momentum_filter
-    sector_cfg = (
-        sector_filter_config
-        if isinstance(sector_filter_config, SectorPostFilterConfig)
-        else SectorPostFilterConfig.from_dict(sector_filter_config)
-    )
 
     top_per_day_list = []
-    # 执行顺序：① 剔除涨跌停/停牌 → ② Alpha 预测 → ③ 板块动量筛选 → ④ 选股 top_k
+    # 执行顺序：① 剔除涨跌停/停牌 → ② Alpha 预测 → ③ 选股 top_k
     for d in dates_to_use:
         day_df = factor_df[factor_df['dt'] == d].copy()
         if len(day_df) == 0:
@@ -916,15 +905,7 @@ def run_prediction_with_vol_lambda(
         day_df['vol_20d'] = day_df['vol_20d'].fillna(0.0)
         day_df['predicted_future_return'] = day_df['predicted_future_return'] - vol_lambda * day_df['vol_20d']
         day_df = day_df.drop(columns=['vol_20d'])
-        if sector_cfg.enabled and sector_momentum_lookup is not None:
-            day_df, _top_sectors = apply_sector_momentum_filter(
-                day_df,
-                d,
-                sector_momentum_lookup,
-                sector_cfg,
-                base_dir=base_dir,
-            )
-        # ④ 选股：按预测收益排序取 top_k
+        # ③ 选股：按预测收益排序取 top_k
         day_df = day_df.sort_values('predicted_future_return', ascending=False).head(top_k)
         top_per_day_list.append(day_df)
     if not top_per_day_list:
@@ -971,28 +952,6 @@ def main():
                         help='搜索最优 λ：在 0,0.01,...,1.0 中找扣除手续费后累计收益最高、单日最大跌幅最低的参数')
     parser.add_argument('--search-workers', type=int, default=24,
                         help='vol-lambda 搜索并行进程数（默认 24）')
-    parser.add_argument(
-        '--sector-filter-window',
-        type=int,
-        default=None,
-        help='预测后板块动量窗口（交易日数，任意正整数），默认读 linear_weights.json 或 5',
-    )
-    parser.add_argument(
-        '--sector-filter-top-n',
-        type=int,
-        default=None,
-        help='保留动量最高的 N 个板块，默认读 linear_weights.json 或 10',
-    )
-    parser.add_argument(
-        '--sector-filter',
-        action='store_true',
-        help='启用预测后板块动量筛选（默认关闭；也可读 linear_weights.json 中 sector_post_filter.enabled）',
-    )
-    parser.add_argument(
-        '--no-sector-filter',
-        action='store_true',
-        help='显式禁用预测后板块动量筛选',
-    )
     parser.add_argument('--universe', default=None,
                         help='universe: csi800|csi300|csi500（默认 csi800，读 ALPHA_UNIVERSE）。'
                              '决定默认 cache_dir/data_csv/out/index 路径。')
@@ -1114,7 +1073,6 @@ def main():
                              'coef': [0.0] * model_n,
                              'scale_mode': 'daily_cross_section',
                              'model_feature_columns': last_c.get('model_feature_columns') or [],
-                             'sector_post_filter': {},
                              'model_type': 'xgb'}
         else:
             predict_fn, alpha_cols = build_rolling_predictor(rolling_weights, scaling_params, name_map)
@@ -1122,8 +1080,7 @@ def main():
             linear_params = {'intercept': last_c['intercept'],
                              'coef': last_c['coef'],
                              'scale_mode': 'daily_cross_section',
-                             'model_feature_columns': last_c.get('model_feature_columns') or [],
-                             'sector_post_filter': {}}
+                             'model_feature_columns': last_c.get('model_feature_columns') or []}
     else:
         linear_params = load_linear_weights(cache_dir)
         if linear_params.get('scale_mode') == 'per_stock':
@@ -1150,40 +1107,6 @@ def main():
         model_n = len(linear_params.get('model_feature_columns') or linear_params.get('coef', []))
         print(f"  截距: {linear_params['intercept']:.6f}, 模型系数: {model_n} 个")
 
-    try:
-        from sector_post_filter import (
-            SectorPostFilterConfig,
-            build_sector_momentum_lookup,
-        )
-    except ImportError:
-        from factor_gen.sector_post_filter import (
-            SectorPostFilterConfig,
-            build_sector_momentum_lookup,
-        )
-    saved_sf = linear_params.get('sector_post_filter') or {}
-    if args.no_sector_filter:
-        sf_enabled = False
-    elif args.sector_filter:
-        sf_enabled = True
-    elif args.sector_filter_window is not None or args.sector_filter_top_n is not None:
-        sf_enabled = True
-    else:
-        sf_enabled = bool(saved_sf.get('enabled', False))
-    sector_cfg = SectorPostFilterConfig(
-        window=args.sector_filter_window if args.sector_filter_window is not None else int(saved_sf.get('window', 5)),
-        top_n=args.sector_filter_top_n if args.sector_filter_top_n is not None else int(saved_sf.get('top_n', 10)),
-        enabled=sf_enabled,
-    )
-    sector_mom_lookup = None
-    if sector_cfg.enabled:
-        sector_mom_lookup = build_sector_momentum_lookup(
-            factor_df, name_map, sector_cfg.window, base_dir=base_dir,
-        )
-        print(
-            f"  板块后筛选: 近 {sector_cfg.window} 日动量 top {sector_cfg.top_n} 板块内选股"
-        )
-    elif saved_sf:
-        print("  板块后筛选: 未启用（sector_post_filter.enabled=false）")
     vol_window = args.vol_window
     print(f"  预测时: alpha - λ*vol_{vol_window}d，λ={args.vol_lambda}")
     print(f"  评估收益: 未来 {args.future_days} 日收益率")
@@ -1280,8 +1203,6 @@ def main():
     combined_df, _ = run_prediction_with_vol_lambda(
         factor_df, vol_df, dates_to_use, predict_fn, args.vol_lambda, args.top,
         ret_nd=ret_nd, future_days=args.future_days, unbuyable_map=unbuyable_map,
-        sector_filter_config=sector_cfg,
-        sector_momentum_lookup=sector_mom_lookup,
         base_dir=base_dir,
     )
 

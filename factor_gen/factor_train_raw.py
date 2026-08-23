@@ -345,7 +345,6 @@ def save_factor_cache(
     rolling_scale_columns: list | None = None,
     index_residualize_meta: dict = None,
     model_feature_columns: list | None = None,
-    sector_post_filter: dict | None = None,
     sector_breadth_columns: list | None = None,
     per_stock_rolling_columns: list | None = None,
 ):
@@ -444,8 +443,6 @@ def save_factor_cache(
         linear_params['model_feature_columns'] = list(model_feature_columns)
     if sector_breadth_columns:
         linear_params['sector_breadth_columns'] = list(sector_breadth_columns)
-    if sector_post_filter:
-        linear_params['sector_post_filter'] = sector_post_filter
     if train_before is not None:
         linear_params['train_before'] = train_before
     if index_residualize_meta:
@@ -689,20 +686,18 @@ def add_extra_factors(
     base_dir: str,
     *,
     industry_categories: list | None = None,
-    include_sector_breadth: bool = False,
 ) -> tuple:
     """
     将成交量、换手率、市盈率、市值、净利润、营业收入、净资产、个股动量加入 X。
-    涨跌幅(%) 仅用于计算个股动量/板块宽表，不作为模型特征。
+    涨跌幅(%) 仅用于计算个股动量，不作为模型特征。
     成交量(万股)、总市值(万元)、营业收入、净资产 在加入前做 log1p 对数处理。
     注：成交金额(万元) 已移除（与总市值高度共线，横截面标准化主要反映市值效应）。
-    行业类型 one-hot 不写入（训练/预测均不使用；行业仍用于中性化、动量、后筛选）。
-    include_sector_breadth=False 时不写入 64 列板块宽表（涨跌幅+上涨占比），仅供预测后筛选时在 sector_post_filter 计算。
+    行业类型 one-hot 不写入（训练/预测均不使用；行业仍用于中性化）。
     返回 (X_extended, valid_exprs_extended)
     """
     next_idx = max([i for i, _ in valid_exprs], default=-1) + 1
 
-    # ① 获取行业映射（用于板块宽表/后筛选；不写 one-hot、不算行业动量）
+    # ① 获取行业映射（用于中性化；不写 one-hot、不算行业动量）
     industry_series = get_industry_for_df(df[['dt', '代码']].copy(), base_dir, verbose=True)
     ind_cats = industry_categories if industry_categories is not None else get_industry_categories(base_dir)
 
@@ -748,39 +743,11 @@ def add_extra_factors(
     else:
         extra_net_assets = np.zeros(len(df))
 
-    # ②b 时变特征：个股动量（行业动量已移除；板块宽表仅 include_sector_breadth 时生成）
+    # ②b 时变特征：个股动量（行业动量已移除）
     tmp = df[['dt', '代码']].copy()
     tmp['ret'] = extra_pct
     tmp['个股动量_5d'] = tmp.groupby('代码')['ret'].transform(lambda s: s.rolling(5, min_periods=1).sum())
     tmp['个股动量_20d'] = tmp.groupby('代码')['ret'].transform(lambda s: s.rolling(20, min_periods=1).sum())
-    tmp['行业'] = np.asarray(industry_series)
-
-    sector_wide_cols: list[str] = []
-    sector_wide_arrays: list[tuple] = []
-    if include_sector_breadth:
-        # ②c 板块截面：每日各行业涨跌幅、上涨家数占比（按 dt 宽表合并，同日全市场相同）
-        tmp['_up'] = (tmp['ret'] > 0).astype(np.float64)
-        sector_daily = tmp.groupby(['dt', '行业'], as_index=False).agg(
-            板块涨跌幅=('ret', 'mean'),
-            板块上涨家数=('_up', 'sum'),
-            板块总家数=('ret', 'count'),
-        )
-        sector_daily['板块上涨家数占比'] = (
-            sector_daily['板块上涨家数'] / sector_daily['板块总家数'].replace(0, np.nan)
-        ).fillna(0.0)
-        sector_wide_parts = []
-        for metric in ('板块涨跌幅', '板块上涨家数占比'):
-            piv = sector_daily.pivot(index='dt', columns='行业', values=metric)
-            piv = piv.reindex(columns=ind_cats, fill_value=0.0)
-            piv.columns = [f'{metric}_{cat}' for cat in ind_cats]
-            sector_wide_parts.append(piv)
-        sector_wide = pd.concat(sector_wide_parts, axis=1).reset_index()
-        tmp = tmp.merge(sector_wide, on='dt', how='left')
-        sector_wide_cols = [c for part in sector_wide_parts for c in part.columns]
-        tmp[sector_wide_cols] = tmp[sector_wide_cols].fillna(0.0)
-        sector_wide_arrays = [
-            (tmp[col].fillna(0.0).values, col) for col in sector_wide_cols
-        ]
 
     extra_stock_mom_5 = tmp['个股动量_5d'].fillna(0.0).values
     extra_stock_mom_20 = tmp['个股动量_20d'].fillna(0.0).values
@@ -798,7 +765,7 @@ def add_extra_factors(
         (extra_net_assets, '净资产'),
         (extra_stock_mom_5, '个股动量_5d'),
         (extra_stock_mom_20, '个股动量_20d'),
-    ] + sector_wide_arrays):
+    ]):
         col = f'alpha_{cur + i}'
         X[col] = np.asarray(arr, dtype=float)
         valid_exprs = valid_exprs + [(cur + i, name)]
@@ -968,28 +935,6 @@ def main():
                         help='禁用 MAD 异常值截断（alpha 因子；净利润/营业收入/净资产已不再做 MAD）')
     parser.add_argument('--mad-k', type=float, default=3.0,
                         help='MAD 截断系数 k：超过 中位数±k×1.4826×MAD 的值裁剪到边界，默认 3.0')
-    parser.add_argument(
-        '--sector-filter-window',
-        type=int,
-        default=5,
-        help='预测后筛选：板块近 N 日累计涨跌幅排名（交易日数，任意正整数），默认 5',
-    )
-    parser.add_argument(
-        '--sector-filter-top-n',
-        type=int,
-        default=10,
-        help='预测后保留动量最高的 N 个板块成分股，默认 10',
-    )
-    parser.add_argument(
-        '--sector-filter',
-        action='store_true',
-        help='启用预测后板块动量筛选（默认关闭）',
-    )
-    parser.add_argument(
-        '--no-sector-filter',
-        action='store_true',
-        help='显式禁用预测后板块动量筛选（默认已关闭，一般无需指定）',
-    )
     parser.add_argument('--seed', type=int, default=42,
                         help='随机种子，保证可复现性，默认 42')
     parser.add_argument(
@@ -1153,11 +1098,10 @@ def main():
             results = pool.map(_neutralize_one_col, tasks)
         for col, values in results:
             X_full[col] = values
-    print("  加入额外因子：成交量、市值、基本面、个股动量（不含涨跌幅、行业动量、行业 one-hot、板块宽表）...")
+    print("  加入额外因子：成交量、市值、基本面、个股动量（不含涨跌幅、行业动量、行业 one-hot）...")
     ind_cats = get_industry_categories(base_dir)
     X_full, valid_exprs = add_extra_factors(
         df_full, X_full, valid_exprs, base_dir, industry_categories=ind_cats,
-        include_sector_breadth=False,
     )
     _idx_excel_for_market = args.index_excel or index_data_path(base_dir, universe=universe)
     X_full, valid_exprs = add_index_market_factors(
@@ -1174,24 +1118,8 @@ def main():
             print(f"  已加入指数回归系数因子: {list(INDEX_BETA_EXPR_NAMES)}（训练集全样本标准化）")
     df_full['行业类型'] = df_work['行业类型'].astype(str).values
 
-    try:
-        from sector_post_filter import SectorPostFilterConfig
-    except ImportError:
-        from factor_gen.sector_post_filter import SectorPostFilterConfig
     model_cols = model_training_columns(list(X_full.columns), valid_exprs)
-    sector_post_filter_cfg = SectorPostFilterConfig(
-        window=args.sector_filter_window,
-        top_n=args.sector_filter_top_n,
-        enabled=args.sector_filter and not args.no_sector_filter,
-    )
-    if sector_post_filter_cfg.enabled:
-        print(
-            f"  模型特征: {len(model_cols)} 列（不含行业 one-hot、板块宽表）；"
-            f"预测后板块筛选 window={sector_post_filter_cfg.window} "
-            f"top={sector_post_filter_cfg.top_n}"
-        )
-    else:
-        print(f"  模型特征: {len(model_cols)} 列（不含行业 one-hot、板块宽表；无板块后筛选）")
+    print(f"  模型特征: {len(model_cols)} 列（不含行业 one-hot、板块宽表）")
 
     # 净利润、营业收入、净资产不做 MAD 截断：分布高度偏斜（大量 0/缺失、少数大值），
     # MAD 会把大量不同股票裁剪到同一边界，导致信息丢失、预测时出现大量相同值。
@@ -1323,7 +1251,6 @@ def main():
         rolling_scale_columns=rolling_cols if rolling_cols else None,
         index_residualize_meta=index_residualize_meta,
         model_feature_columns=model_cols,
-        sector_post_filter=sector_post_filter_cfg.to_dict(),
         per_stock_rolling_columns=per_stock_roll_cols if per_stock_roll_cols else None,
     )
     print("\n" + "=" * 60)
