@@ -12,6 +12,11 @@ factor_cache/
 factor_cache_csi300/
 factor_cache_csi500/
 factor_cache_csi1000/
+factor_cache_csi300_mono30/
+
+# 情绪择时研究图表产物（仅保留 summary.md，脚本强制入库）
+docs/sentiment_timing_study/*
+!docs/sentiment_timing_study/summary.md
 models_tfvf/
 news_out/
 cls_csv
