@@ -50,7 +50,7 @@ try:
     )
     from factor_gen.index_data import index_data_path
     from factor_gen.stock_data import stock_data_path
-    from factor_gen.industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, get_industry_categories
+    from factor_gen.industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, neutralize_batch_by_industry_and_mcap, get_industry_categories
 except ImportError:
     from factor_calculate import compute_future_return, load_and_prepare_data
     from factor_predict import _get_factor_values_path
@@ -66,7 +66,7 @@ except ImportError:
     )
     from index_data import index_data_path
     from stock_data import stock_data_path
-    from industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, get_industry_categories
+    from industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, neutralize_batch_by_industry_and_mcap, get_industry_categories
 
 
 def _resolve_universe(args) -> str:
@@ -266,18 +266,33 @@ def load_alpha_values_for_dates(
     alpha_dir: str,
     valid_exprs: list[tuple[int, str]],
     df: pd.DataFrame,
+    *,
+    strict_missing_dates: bool = False,
 ) -> pd.DataFrame:
-    """仅加载 df 涉及交易日的 alpha 值，列名 alpha_{idx} 与训练缓存一致。"""
+    """仅加载 df 涉及交易日的 alpha 值，列名 alpha_{idx} 与训练缓存一致。
+
+    strict_missing_dates=True（防呆，2026-09 引入）：
+      当某因子文件存在、但在目标日期完全没有数据时，不再"置 0 继续"，
+      而是抛错终止——置 0 会把全 0 脏行写进 factor_values.parquet，
+      污染下游选股/SHAP/预测（2026-09-03 脏数据事故的根因）。
+      正确做法是先跑 run_alphas191_incremental.py 补齐该日因子。
+    """
     target_dates = set(pd.to_datetime(df['dt']).dt.normalize())
     X = pd.DataFrame(index=df.index)
     meta = df[['dt', '代码']].copy()
     meta['dt'] = pd.to_datetime(meta['dt']).dt.normalize()
     meta['代码'] = meta['代码'].astype(str)
 
+    missing_by_date: dict[pd.Timestamp, list[str]] = {}
     for idx, alpha_name in valid_exprs:
         col = f'alpha_{idx}'
         path = os.path.join(alpha_dir, f'{alpha_name}.csv')
         if not os.path.exists(path):
+            if strict_missing_dates:
+                raise FileNotFoundError(
+                    f"因子文件不存在: {path}。请先运行 run_alphas191_incremental.py "
+                    f"生成该因子，或检查 --alpha-dir 是否正确。"
+                )
             print(f"  警告: 因子文件不存在 {path}，{col} 置 0")
             X[col] = 0.0
             continue
@@ -286,6 +301,10 @@ def load_alpha_values_for_dates(
             df_alpha.index = pd.to_datetime(df_alpha.index).normalize()
             sub = df_alpha.loc[df_alpha.index.isin(target_dates)]
             if sub.empty:
+                if strict_missing_dates:
+                    for d in sorted(target_dates):
+                        missing_by_date.setdefault(d, []).append(alpha_name)
+                    continue  # 先收集全部缺失，统一报错
                 print(f"  警告: {alpha_name} 在目标日期无数据，{col} 置 0")
                 X[col] = 0.0
                 continue
@@ -296,9 +315,21 @@ def load_alpha_values_for_dates(
             merged = meta.merge(long_df, on=['dt', '代码'], how='left')
             X[col] = merged['alpha'].values
         except Exception as e:
+            if strict_missing_dates:
+                raise RuntimeError(f"加载 {alpha_name} 失败: {e}（strict 模式，拒绝置 0 继续）")
             print(f"  警告: 加载 {alpha_name} 失败: {e}，{col} 置 0")
             X[col] = 0.0
 
+    if strict_missing_dates and missing_by_date:
+        lines = []
+        for d, names in sorted(missing_by_date.items()):
+            shown = ', '.join(names[:8]) + ('…' if len(names) > 8 else '')
+            lines.append(f"  {d.strftime('%Y-%m-%d')}: 缺 {len(names)} 个因子 [{shown}]")
+        raise ValueError(
+            "alpha CSV 在目标日期无数据（拒绝写入全 0 脏行到 factor_values）：\n"
+            + "\n".join(lines)
+            + "\n请先运行 run_alphas191_incremental.py 补齐上述日期的因子，再重试本命令。"
+        )
     return X
 
 
@@ -316,17 +347,24 @@ def build_processed_features(
     seed: int,
     index_excel: str | None,
     industry_categories: list[str] | None = None,
+    allow_missing_alpha: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     对 df（仅含目标交易日）做与 factor_train_raw 一致的特征工程。
     返回 (factor_df, X_aligned)。
+
+    allow_missing_alpha=False（默认，防呆）：目标日期在 alpha CSV 无数据时抛错拒写，
+    防止全 0 脏行进入 factor_values.parquet（2026-09-03 事故根因）。
     """
     df = df.sort_values(['代码', 'dt']).copy()
     df['future_return'] = compute_future_return(df)
 
     csv_exprs = [(idx, name) for idx, name in valid_exprs if re.match(r'^alpha\d+$', name, re.I)]
     print(f"  从 CSV 加载 {len(csv_exprs)} 个 alpha 因子（缓存共 {len(valid_exprs)} 列特征）...")
-    X = load_alpha_values_for_dates(alpha_dir, csv_exprs, df)
+    X = load_alpha_values_for_dates(
+        alpha_dir, csv_exprs, df,
+        strict_missing_dates=not allow_missing_alpha,
+    )
     cols = [f'alpha_{idx}' for idx, _ in csv_exprs]
     expr_records = list(csv_exprs)
     X = X[cols].replace([np.inf, -np.inf], np.nan).fillna(0)
@@ -338,11 +376,7 @@ def build_processed_features(
     else:
         print("  MAD 截断: 已禁用 (--no-mad)")
 
-    n_neutral_workers = min(workers or 4, len(cols), os.cpu_count() or 4)
-    print(
-        f"  行业/市值中性化"
-        f"{'（' + str(n_neutral_workers) + ' 进程）' if n_neutral_workers > 1 else ''}..."
-    )
+    print("  行业/市值中性化（批量向量化，等价逐列 OLS）...")
     df_work = df[['dt', '代码']].copy()
     df_work['行业类型'] = get_industry_for_df(df_work, base_dir, verbose=False)
     if '总市值(万元)' in df.columns:
@@ -350,19 +384,12 @@ def build_processed_features(
     else:
         df_work['总市值(万元)'] = 0.0
 
-    if n_neutral_workers <= 1:
-        for col in cols:
-            df_work['_val'] = X[col].values
-            neutralized = neutralize_by_industry_and_mcap(
-                df_work, '_val', '行业类型', '总市值(万元)', 'dt'
-            )
-            X[col] = neutralized.values
-    else:
-        tasks = [(col, X[col].values.copy()) for col in cols]
-        with Pool(processes=n_neutral_workers, initializer=_init_neutralize_worker, initargs=(df_work, seed)) as pool:
-            results = pool.map(_neutralize_one_col, tasks)
-        for col, values in results:
-            X[col] = values
+    df_work[cols] = X[cols].values
+    X_neutral = neutralize_batch_by_industry_and_mcap(
+        df_work, cols, '行业类型', '总市值(万元)', 'dt'
+    )
+    for col in cols:
+        X[col] = X_neutral[col].values
 
     X, expr_records = add_extra_factors(
         df, X, expr_records, base_dir, industry_categories=industry_categories,
@@ -468,6 +495,9 @@ def main():
     parser.add_argument('--workers', type=int, default=4, help='MAD/中性化并行进程数（默认 4，适配 8GB 内存）')
     parser.add_argument('--no-mad', action='store_true', help='禁用 MAD 截断')
     parser.add_argument('--mad-k', type=float, default=3.0, help='MAD 截断系数')
+    parser.add_argument('--allow-missing-alpha', action='store_true',
+                        help='目标日期在 alpha CSV 无数据时置 0 继续（危险：会写入全 0 脏行，'
+                             '仅限明确知晓后果的调试场景；默认抛错拒写）')
     parser.add_argument('--seed', type=int, default=42, help='随机种子')
     parser.add_argument('--index-excel', type=str, default=None, help='指数日频数据（默认 jq csv）')
     parser.add_argument('--universe', default=None,
@@ -577,35 +607,47 @@ def main():
 
     print("\n[2/3] 特征工程...")
     t1 = time.time()
-    # 行业 one-hot 类别由行业源决定（INDUSTRY_SOURCE=sw 用申万 28 类，否则聚宽 11 类）
-    full_industry = get_industry_for_df(df_full[['dt', '代码']], base_dir, verbose=False)
-    industry_categories = get_industry_categories(base_dir)
-    # 固定类别列表只用于生成板块宽表（板块涨跌幅_{cat} / 板块上涨家数占比_{cat}）；
-    # 当前缓存不含板块宽表时，类别不匹配不影响特征（中性化用实际行业名做哑变量，不依赖固定类别），
-    # 此时静默，避免"将被归到全 0 列"的误报。
-    has_sector_breadth = any(
-        e.startswith('板块涨跌幅_') or e.startswith('板块上涨家数占比_')
-        for _, e in valid_exprs
-    )
-    if has_sector_breadth:
-        missing = set(full_industry.dropna().unique()) - set(industry_categories)
-        if missing:
-            print(f"  警告: 数据中存在未在固定类别里的行业 {missing}，将被归到全 0 列")
+    try:
+        full_industry = get_industry_for_df(df_full[['dt', '代码']], base_dir, verbose=False)
+        industry_categories = get_industry_categories(base_dir)
+        has_sector_breadth = any(
+            e.startswith('板块涨跌幅_') or e.startswith('板块上涨家数占比_')
+            for _, e in valid_exprs
+        )
+        if has_sector_breadth:
+            missing = set(full_industry.dropna().unique()) - set(industry_categories)
+            if missing:
+                print(f"  警告: 数据中存在未在固定类别里的行业 {missing}，将被归到全 0 列")
 
-    factor_df, _ = build_processed_features(
-        df,
-        df_history=df_full,
-        valid_exprs=valid_exprs,
-        alpha_dir=alpha_dir,
-        base_dir=base_dir,
-        cache_dir=cache_dir,
-        workers=args.workers,
-        mad_k=args.mad_k,
-        no_mad=args.no_mad,
-        seed=args.seed,
-        index_excel=index_excel,
-        industry_categories=industry_categories,
-    )
+        factor_df, _ = build_processed_features(
+            df,
+            df_history=df_full,
+            valid_exprs=valid_exprs,
+            alpha_dir=alpha_dir,
+            base_dir=base_dir,
+            cache_dir=cache_dir,
+            workers=args.workers,
+            mad_k=args.mad_k,
+            no_mad=args.no_mad,
+            seed=args.seed,
+            index_excel=index_excel,
+            industry_categories=industry_categories,
+            allow_missing_alpha=args.allow_missing_alpha,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as e:
+        if '拒绝写入全 0 脏行' in str(e) or 'strict 模式' in str(e) or '因子文件不存在' in str(e):
+            print("\n" + "=" * 60)
+            print("中止：alpha 因子数据缺失（未写入任何数据）")
+            print("=" * 60)
+            raise SystemExit(
+                f"\n{e}\n\n"
+                f"修复方法: 先补齐 alpha 因子再更新缓存：\n"
+                f"  cd factor_gen && python3 run_alphas191_incremental.py "
+                f"--universe {universe} --workers 6 --alpha <因子列表>\n"
+                f"（新版会自动检测并补齐 alpha CSV 相对行情 panel 的日期缺口）\n"
+                f"然后重跑本命令。如确要置 0 继续（危险），加 --allow-missing-alpha。"
+            )
+        raise
     print(f"  生成特征: {len(factor_df)} 行 × {len(factor_df.columns)} 列（{time.time() - t1:.1f}s）")
     for d in target_dates:
         n = int((pd.to_datetime(factor_df['dt']).dt.normalize() == d).sum())

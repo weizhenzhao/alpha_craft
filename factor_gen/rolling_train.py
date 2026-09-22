@@ -13,8 +13,8 @@
 """
 import os, sys, json, argparse
 
-# 子进程 import 本模块时 BLAS 必须为 1，避免 4 进程 × 4 线程把 8GB 打满。
-# 主进程 RankIC 用 --workers 个进程；可用 ROLLING_TRAIN_THREADS 覆盖 BLAS。
+# RankIC / cohort 用多进程（生产形状下进程更快），生命周期已向量化无需进程。
+# 可用 ROLLING_TRAIN_THREADS 覆盖 BLAS 线程数（默认 1）。
 _DEFAULT_WORKERS = 4
 
 
@@ -155,7 +155,7 @@ def _split_chunks(items, n):
 
 
 def _pool_init():
-    """每个 RankIC/生命周期 worker：1 个 BLAS 线程。"""
+    """每个 RankIC worker：1 个 BLAS 线程。"""
     _apply_thread_limit(1)
 
 
@@ -181,15 +181,10 @@ def _rankic_worker(payload):
     return _rankic_cols(dt, rr, rr_mean, rr_std, col_names, X)
 
 
-def _life_worker(payload):
-    col, values, index, win, k_thr, dur = payload
-    s = pd.Series(values, index=index)
-    return col, compute_lifecycle_status(s, win, k_thr, dur)
-
-
 def compute_daily_rankic(df, acols, n_workers=1):
     """逐日计算每个因子的 Spearman RankIC，返回 dict col -> Series(index=dt)。
-    n_workers>1 时按因子列分块多进程（每进程只拿 1/N 列，避免整表复制）。"""
+    n_workers>1 时按因子列分块多进程（生产形状 2300 日全历史下，多线程共享内存带宽
+    成瓶颈，实测进程版更快；每进程只拿 1/N 列，避免整表复制）。"""
     cols = ["dt", "代码", "future_return"] + acols
     sub = df.loc[df["future_return"].notna(), cols].copy()
     g = sub.groupby("dt")
@@ -214,25 +209,89 @@ def compute_daily_rankic(df, acols, n_workers=1):
     return out
 
 
+def dir_stable_ratio(ic_series, T, win=60, min_days=30):
+    """T 日前 win 个交易日的方向一致性：(同号占比, 均值符号)。
+    同号占比 = IC 与窗口均值同号的天数占比；均值符号 -1/0/+1。
+    闸门规则（不对称）：均值>0 需占比 ≥ pos_hi(0.7)；均值<0 需占比 ≥ neg_hi(0.6)
+    （负向因子天然波动大，阈值放宽）。返回 None = 数据不足，不惩罚。"""
+    if ic_series is None or len(ic_series) == 0:
+        return None
+    s = ic_series[ic_series.index < T].dropna().tail(win)
+    if len(s) < min_days:
+        return None
+    mean = s.mean()
+    if np.isnan(mean):
+        return None
+    if mean == 0:
+        return (0.5, 0)  # 均值恰为 0：方向完全不明，按最不稳处理
+    sign = 1 if mean > 0 else -1
+    return (float((np.sign(s) == sign).mean()), sign)
+
+
 def compute_lifecycle_status_many(ic_by_factor, win, k_thr, dur, n_workers=1):
-    """对每个因子的 IC 序列算生命周期状态。n_workers>1 时多进程。"""
-    acols = list(ic_by_factor)
-    n_workers = max(1, min(int(n_workers), len(acols) or 1))
-    if n_workers <= 1:
-        return {c: compute_lifecycle_status(ic_by_factor[c], win, k_thr, dur) for c in acols}
-    tasks = [
-        (c, ic_by_factor[c].to_numpy(), ic_by_factor[c].index, win, k_thr, dur)
-        for c in acols
-    ]
-    ctx = get_context("spawn")
-    with ctx.Pool(processes=n_workers, initializer=_pool_init) as pool:
-        return dict(pool.map(_life_worker, tasks))
+    """对每个因子的 IC 序列算生命周期状态。
+    向量化后 125 因子 × 2600 日仅 ~0.2s，无需并行（n_workers 参数保留以兼容调用方）。"""
+    return {c: compute_lifecycle_status(ic_by_factor[c], win, k_thr, dur) for c in ic_by_factor}
 
 
 def compute_lifecycle_status(ic_series, win=60, k_thr=1.5, dur_days=20, baseline_win=250):
     """镜像 viz/app.js 的 computeLife：返回 status Series(index=dt)。
-    滚动 IC 均值 → 滚动基准(250日均值) + 滚动均值自身 std → Z 偏离 + |IC|<0.02 + 持续天数 → 四态。
-    NaN（早期基准未稳定）记为 'unknown'，由调用方回退 |IC|>0.02。"""
+    滚动 IC 均值 → 滚动基准(250日均值) + 滚动均值自身 std → Z 偶离 + |IC|<0.02 + 持续天数 → 四态。
+    NaN（早期基准未稳定）记为 'unknown'，由调用方回退 |IC|>0.02。
+
+    streak 递增为向量化实现（与旧逐元素循环逐值等价，见 tests/test_rolling_train_lifecycle.py），
+    原循环为 GIL-bound 的纯 Python，是生命周期阶段的主要耗时。"""
+    s = ic_series.dropna()
+    if len(s) == 0:
+        return pd.Series(dtype=str)
+    roll_mean = s.rolling(win, min_periods=max(10, int(win * 0.6))).mean()
+    base_mean = roll_mean.rolling(baseline_win, min_periods=60).mean()
+    roll_std = roll_mean.rolling(baseline_win, min_periods=60).std()
+    lb = base_mean - k_thr * roll_std
+    lb2 = base_mean - 1.5 * roll_std
+    abs_low = roll_mean.abs() < 0.02
+
+    rm = roll_mean.to_numpy()
+    bm = base_mean.to_numpy()
+    rs = roll_std.to_numpy()
+    lb_a = lb.to_numpy()
+    lb2_a = lb2.to_numpy()
+    al = abs_low.to_numpy(dtype=bool)
+    n = len(s)
+    valid = ~(np.isnan(rm) | np.isnan(bm) | np.isnan(rs))
+
+    # 逐日类型: 0=重置(NaN), 1=degraded 触发, 2=warning 触发, 3=健康
+    cond_d = valid & (al | (rm < lb2_a))
+    cond_w = valid & ~cond_d & (rm < lb_a)
+    day_type = np.where(~valid, 0, np.where(cond_d, 1, np.where(cond_w, 2, 3)))
+
+    # streak 向量化：段内 cumcount。段边界 = 类型变化或重置。
+    # degraded_streak 在类型!=1 时清零；warning_streak 在类型!=2 时清零。
+    reset_d = day_type != 1          # 当日非 degraded → degraded streak 清零
+    reset_w = day_type != 2          # 当日非 warning → warning streak 清零
+    # 连续计数：reset 位置计数为 0，否则前值+1
+    idx = np.arange(n)
+    seg_start_d = np.maximum.accumulate(np.where(reset_d, idx, 0))
+    deg_streak = np.where(reset_d, 0, idx - seg_start_d)
+    seg_start_w = np.maximum.accumulate(np.where(reset_w, idx, 0))
+    warn_streak = np.where(reset_w, 0, idx - seg_start_w)
+
+    st = np.full(n, "unknown", dtype=object)
+    he = valid
+    failed = valid & al & (deg_streak >= dur_days)
+    degraded = valid & ~failed & (deg_streak >= dur_days)
+    warned = valid & ~failed & ~degraded & (
+        (warn_streak >= max(5, dur_days / 2)) | (warn_streak > 0) | (deg_streak > 0)
+    )
+    st[he] = "healthy"
+    st[warned] = "warning"
+    st[degraded] = "degraded"
+    st[failed] = "failed"
+    return pd.Series(st, index=s.index)
+
+
+def compute_lifecycle_status_loop(ic_series, win=60, k_thr=1.5, dur_days=20, baseline_win=250):
+    """旧逐元素实现，仅作为向量化版本的正确性对照（tests 引用），勿删。"""
     s = ic_series.dropna()
     if len(s) == 0:
         return pd.Series(dtype=str)
@@ -370,7 +429,8 @@ def standardize_train(df, selected, train_idx, global_cols):
 
 def train_cohort(df, acols, T, dates, screen_win, train_win, ic_thr, global_cols, min_factors=10,
                  screen_mode="lifecycle", life_status=None, life_at=None, life_win=60, life_kthr=1.5, life_dur=20,
-                 max_corr=DEFAULT_MAX_CORR, model_type="linear", xgb_dir=None):
+                 max_corr=DEFAULT_MAX_CORR, model_type="linear", xgb_dir=None,
+                 ic_by_factor=None, dir_at=None, dir_pos_hi=0.6, dir_neg_hi=0.6):
     ti = dates.index(T)
     train_lo = max(0, ti - train_win)
     screen_lo = max(0, ti - screen_win)
@@ -402,6 +462,37 @@ def train_cohort(df, acols, T, dates, screen_win, train_win, ic_thr, global_cols
         # ic 模式兜底：按 |IC| 取 top-N
         ranked = sorted(acols, key=lambda c: -abs(ic_means.get(c, 0) or 0))[:max(min_factors, 15)]
         selected = ranked
+    # 方向稳定性闸门（不对称阈值）：T 前 60 日 IC 同号占比——
+    # 正负向因子统一：同号占比 ≥ dir_pos_hi = dir_neg_hi = 0.6
+    # （负向/反转类因子天然波动大，阈值放宽）。不足者剔除，但剔后不足 min_factors 时
+    # 按占比从高到低回填保底。dir_at 由主进程预计算；数据不足(None)不剔除。
+    if dir_pos_hi is not None:
+        if dir_at is None and ic_by_factor is not None:
+            dir_at = _snapshot_dir_ratio(ic_by_factor, T, acols, win=60)
+        if dir_at:
+            kept_dir, dropped_dir = [], []
+            for c in selected:
+                r = dir_at.get(c)
+                if r is None:
+                    kept_dir.append((c, None))  # IC 样本不足，放行（不惩罚新因子）
+                    continue
+                ratio, sign = r
+                thr = dir_pos_hi if sign > 0 else dir_neg_hi  # 不对称阈值
+                if ratio < thr:
+                    dropped_dir.append((c, round(ratio, 3)))
+                else:
+                    kept_dir.append((c, round(ratio, 3)))
+            if dropped_dir and len(kept_dir) < min_factors:
+                # 保底回填：占比最高的优先（最稳的先回来）
+                dropped_dir.sort(key=lambda x: -(x[1] or 0))
+                need = min_factors - len(kept_dir)
+                for c, r in dropped_dir[:need]:
+                    kept_dir.append((c, r))
+                dropped_dir = dropped_dir[need:]
+            selected = [c for c, _ in kept_dir]
+            if dropped_dir:
+                print(f"    方向闸门剔除 {len(dropped_dir)}: {dropped_dir[:6]}"
+                      f"{'...' if len(dropped_dir) > 6 else ''}", flush=True)
     n_before_corr = len(selected)
     corr = mean_daily_spearman(df, selected, train_idx)
     selected, dropped_corr = filter_by_correlation(selected, corr, ic_means, threshold=max_corr)
@@ -482,8 +573,16 @@ def _snapshot_life(life_status, T_prev, acols):
     return out
 
 
+def _snapshot_dir_ratio(ic_by_factor, T, acols, win=60):
+    """T 日各因子的方向一致性快照：{col: ratio or None}。
+    ratio = T 前 win 日内 IC 与均值同号占比；≥0.7 或 ≤0.3 稳定，0.4~0.6 不稳（剔除）。"""
+    if not ic_by_factor:
+        return None
+    return {c: dir_stable_ratio(ic_by_factor.get(c), T, win=win) for c in acols}
+
+
 def _cohort_init(acols, screen_win, train_win, ic_thr, global_cols, screen_mode, max_corr,
-                 model_type, xgb_dir):
+                 model_type, xgb_dir, dir_pos_hi=0.6, dir_neg_hi=0.6):
     global _COHORT_CTX
     _apply_thread_limit(1)
     _COHORT_CTX = {
@@ -496,21 +595,24 @@ def _cohort_init(acols, screen_win, train_win, ic_thr, global_cols, screen_mode,
         "max_corr": max_corr,
         "model_type": model_type,
         "xgb_dir": xgb_dir,
+        "dir_pos_hi": dir_pos_hi, "dir_neg_hi": dir_neg_hi,
     }
 
 
 def _cohort_worker(payload):
-    df_slice, T, dates_slice, life_at = payload
+    df_slice, T, dates_slice, life_at, dir_at = payload
     ctx = _COHORT_CTX
     return train_cohort(
         df_slice, ctx["acols"], T, dates_slice,
         ctx["screen_win"], ctx["train_win"], ctx["ic_thr"], ctx["global_cols"],
         screen_mode=ctx["screen_mode"], life_at=life_at, max_corr=ctx["max_corr"],
         model_type=ctx["model_type"], xgb_dir=ctx["xgb_dir"],
+        dir_at=dir_at, dir_pos_hi=ctx["dir_pos_hi"], dir_neg_hi=ctx["dir_neg_hi"],
     )
 
 
-def _iter_cohort_payloads(df, retrain_dates, dates, train_win, acols, life_status):
+def _iter_cohort_payloads(df, retrain_dates, dates, train_win, acols, life_status, ic_by_factor=None,
+                          dir_win=60):
     """每个任务只切 [T-train_win, T) 窗口，不把全表发给 worker。"""
     for T in retrain_dates:
         ti = dates.index(T)
@@ -519,7 +621,8 @@ def _iter_cohort_payloads(df, retrain_dates, dates, train_win, acols, life_statu
         df_slice = df.loc[(df["dt"] >= t0) & (df["dt"] < T)].copy()
         dates_slice = list(dates[train_lo:ti + 1])
         T_prev = dates[ti - 1] if ti > 0 else None
-        yield (df_slice, T, dates_slice, _snapshot_life(life_status, T_prev, acols))
+        dir_at = _snapshot_dir_ratio(ic_by_factor, T, acols, win=dir_win) if ic_by_factor else None
+        yield (df_slice, T, dates_slice, _snapshot_life(life_status, T_prev, acols), dir_at)
 
 
 def _print_cohort(c):
@@ -542,8 +645,8 @@ def _print_cohort(c):
 
 def train_cohorts_parallel(df, retrain_dates, dates, n_workers, acols, screen_win, train_win,
                            ic_thr, global_cols, screen_mode, life_status, max_corr,
-                           model_type="linear", xgb_dir=None):
-    """n_workers>1 且多个 cohort 时，4 进程各训一个窗口；imap(chunksize=1) 避免 79 份窗口同时进队列。"""
+                           model_type="linear", xgb_dir=None, ic_by_factor=None, dir_pos_hi=0.6, dir_neg_hi=0.6):
+    """n_workers>1 且多个 cohort 时，n 进程各训一个窗口；imap(chunksize=1) 避免 79 份窗口同时进队列。"""
     if n_workers <= 1 or len(retrain_dates) <= 1:
         out = []
         for T in retrain_dates:
@@ -551,6 +654,7 @@ def train_cohorts_parallel(df, retrain_dates, dates, n_workers, acols, screen_wi
                 df, acols, T, dates, screen_win, train_win, ic_thr, global_cols,
                 screen_mode=screen_mode, life_status=life_status, max_corr=max_corr,
                 model_type=model_type, xgb_dir=xgb_dir,
+                ic_by_factor=ic_by_factor, dir_pos_hi=dir_pos_hi, dir_neg_hi=dir_neg_hi,
             )
             _print_cohort(c)
             out.append(c)
@@ -561,7 +665,8 @@ def train_cohorts_parallel(df, retrain_dates, dates, n_workers, acols, screen_wi
     sem = BoundedSemaphore(n)
 
     def _gen():
-        for payload in _iter_cohort_payloads(df, retrain_dates, dates, train_win, acols, life_status):
+        for payload in _iter_cohort_payloads(df, retrain_dates, dates, train_win, acols, life_status,
+                                             ic_by_factor=ic_by_factor, dir_win=60):
             sem.acquire()
             yield payload
 
@@ -570,7 +675,7 @@ def train_cohorts_parallel(df, retrain_dates, dates, n_workers, acols, screen_wi
         processes=n,
         initializer=_cohort_init,
         initargs=(acols, screen_win, train_win, ic_thr, global_cols, screen_mode, max_corr,
-                  model_type, xgb_dir),
+                  model_type, xgb_dir, dir_pos_hi, dir_neg_hi),
     ) as pool:
         for c in pool.imap_unordered(_cohort_worker, _gen(), chunksize=1):
             sem.release()
@@ -603,7 +708,7 @@ def main():
     ap.add_argument("--max-corr", type=float, default=DEFAULT_MAX_CORR,
                     help="入选因子日均横截面 Spearman |corr| 上限（严格小于该值才保留，默认 0.6）")
     ap.add_argument("--workers", type=int, default=_DEFAULT_WORKERS,
-                    help="RankIC / 生命周期 / cohort 多进程数（默认 4；每进程 1 个 BLAS 线程，适配 8GB）")
+                    help="RankIC / cohort 多进程数（默认 4；生命周期已向量化无需进程）")
     ap.add_argument("--model", default="linear", choices=["linear", "xgb"],
                     help="拟合器：linear=lstsq（默认，写 rolling_weights.json）；"
                          "xgb=XGBoost（写 rolling_weights_xgb.json + rolling_xgb/）")
@@ -632,13 +737,18 @@ def main():
 
     # 生命周期筛选：预计算每个因子的逐日 IC → 状态序列（仅 lifecycle 模式需要）
     life_status = None
+    ic_by_factor = None
     if args.screen_mode == "lifecycle":
-        print(f"[{args.universe}] 预计算逐日 RankIC + 生命周期状态"
-              f"（{n_workers} 进程, win={args.life_win}, k={args.life_kthr}, dur={args.life_dur})...")
+        print(f"[{args.universe}] 预计算逐日 RankIC（{n_workers} 进程）+ 生命周期状态"
+              f"（向量化, win={args.life_win}, k={args.life_kthr}, dur={args.life_dur})...")
         ic_by_factor = compute_daily_rankic(df, acols, n_workers=n_workers)
         life_status = compute_lifecycle_status_many(
             ic_by_factor, args.life_win, args.life_kthr, args.life_dur, n_workers=n_workers
         )
+    else:
+        # ic 模式也需要逐日 IC：方向稳定性闸门（同号占比 0.4~0.6 剔除）独立于筛选模式
+        print(f"[{args.universe}] 预计算逐日 RankIC（{n_workers} 进程，供方向闸门）...")
+        ic_by_factor = compute_daily_rankic(df, acols, n_workers=n_workers)
 
     model_type = args.model
     xgb_dir = os.path.join(cache_dir, ROLLING_XGB_RELDIR) if model_type == "xgb" else None
@@ -677,7 +787,7 @@ def main():
         df, retrain_dates, dates, n_workers, acols,
         args.screen_win, args.train_win, args.ic_thr, global_cols,
         args.screen_mode, life_status, args.max_corr,
-        model_type=model_type, xgb_dir=xgb_dir,
+        model_type=model_type, xgb_dir=xgb_dir, ic_by_factor=ic_by_factor,
     )
 
     # 合并去重（按 cohort_date 覆盖）

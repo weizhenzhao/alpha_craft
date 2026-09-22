@@ -24,10 +24,16 @@
 
   python3 factor_gen/factor_predict.py  --top 5 --start-date 2025-01-01  --end-date 2026-12-31 --vol-lambda 0 --future-days 1 --out data/predict_csi300_linear.csv --universe csi300
 
-  python3 factor_predict.py  --top 5 --start-date 2025-01-01  --end-date 2025-12-31 --vol-lambda 0  --future-days 1  --out data/predict_linear.csv
+  python3 factor_gen/factor_predict.py --top 5 --start-date 2025-01-01 --end-date 2026-12-31 \
+        --vol-lambda 0 --future-days 1 --universe csi300 \
+        --no-rolling \
+        --out data/predict_csi300_linear.csv
+
+  python3 factor_predict.py  --top 5 --start-date 2025-01-01  --end-date 2026-12-31 --vol-lambda 0  --future-days 1  --out data/predict_linear.csv
   
   python3 factor_predict.py  --top 5 --start-date 2025-01-01  --end-date 2025-12-31 --search-vol-lambda  --future-days 1   --search-workers 12
 
+  python3 factor_gen/portfolio_simulator.py --universe csi300 --mode timing --max-hold 2 --stop-pct 0 --take-pct 0.05 --trail-pct 0 --top 5
 
 """
 
@@ -154,8 +160,13 @@ def compute_future_return_nd(data_csv: str, n_days: int) -> pd.DataFrame:
     return df[['dt', '代码', 'future_return_nd']].dropna(subset=['future_return_nd'])
 
 
-from index_data import index_data_path, load_index_pct
-from stock_data import stock_data_path
+try:
+    from index_data import index_data_path, load_index_pct
+    from stock_data import stock_data_path
+except ImportError:
+    # 包方式导入（from factor_gen.factor_predict import ...）时，factor_gen/ 不在 sys.path
+    from factor_gen.index_data import index_data_path, load_index_pct
+    from factor_gen.stock_data import stock_data_path
 
 
 def _get_factor_values_path(cache_dir: str) -> tuple:
@@ -919,6 +930,109 @@ def run_prediction_with_vol_lambda(
     exclude_last_n = future_days if future_days >= 1 else None
     metrics = _compute_metrics(combined_df, top_k, exclude_last_n=exclude_last_n)
     return combined_df, metrics
+
+
+def _predict_context(universe: str, model: str):
+    """预测公共上下文：路径解析 + 因子值加载 + 权重→预测函数（滚动优先，回退固定）。
+
+    返回 (base_dir, data_csv, factor_df, predict_fn)。
+    """
+    # factor_gen/ 下的脚本式绝对导入（from index_data / factor_train_raw import ... 等）
+    # 需要该目录在 sys.path（与本文件头部对 data_daily 的处理同款）
+    fg_dir = os.path.dirname(os.path.abspath(__file__))
+    if fg_dir not in sys.path:
+        sys.path.insert(0, fg_dir)
+    base_dir = os.path.dirname(fg_dir)
+    # 与 main() 一致：显式同步环境变量，保证 industry_neutralize 等下游读到正确 universe
+    os.environ["ALPHA_UNIVERSE"] = universe
+    fp = universe_factor_paths(universe) if universe_factor_paths else None
+    cache_dir = fp["cache_dir"] if fp else os.path.join(base_dir, f"factor_cache_{universe}")
+    data_csv = stock_data_path(base_dir, universe=universe)
+
+    # 因子值（截面预测只需目标日，但 rolling 标准化需要历史，故全量加载）
+    factor_df = load_factor_values(cache_dir)
+    factor_df['dt'] = pd.to_datetime(factor_df['dt'])
+
+    scaling_params = load_scaling_params(cache_dir)
+    name_map = load_alpha_names(cache_dir)
+    rolling_weights = load_rolling_weights(cache_dir, model=model)
+    if rolling_weights is not None:
+        predict_fn, _ = build_rolling_predictor(rolling_weights, scaling_params, name_map)
+    else:
+        linear_params = load_linear_weights(cache_dir)
+        scale_per_stock = None
+        if linear_params.get('scale_mode') == 'per_stock':
+            try:
+                scale_per_stock = load_scaling_params_per_stock(cache_dir)
+            except FileNotFoundError:
+                pass
+        predict_fn, _ = build_linear_predictor(
+            scaling_params, linear_params, scale_per_stock,
+            rolling_history_df=factor_df, name_map=name_map,
+        )
+    return base_dir, data_csv, factor_df, predict_fn
+
+
+def predict_range(start_date: str | None = None, end_date: str | None = None,
+                  universe: str = "csi300", top: int = 5, model: str = "linear",
+                  vol_lambda: float = 0.0) -> pd.DataFrame:
+    """内存版区间预测：不写 CSV，供回测/实盘直接调用（串联预测流程）。
+
+    口径与 main() 的 --vol-lambda 0 --future-days 1 滚动预测完全一致
+    （每天剔除信号日涨跌停/停牌后按预测收益取 top-N）。
+    start_date/end_date 不给时只算因子缓存最后一天。
+    返回 DataFrame：dt / 代码 / 股票名称 / predicted_future_return（每天 top-N，降序）。
+    """
+    base_dir, data_csv, factor_df, predict_fn = _predict_context(universe, model)
+    unique_dates = sorted(factor_df['dt'].dropna().unique())
+    if not unique_dates:
+        raise RuntimeError("因子缓存为空（先跑 factor_cache_update）")
+    if start_date is None and end_date is None:
+        dates_to_use = [unique_dates[-1]]
+    else:
+        lo = pd.Timestamp(start_date) if start_date else pd.Timestamp(unique_dates[0])
+        hi = pd.Timestamp(end_date) if end_date else pd.Timestamp(unique_dates[-1])
+        dates_to_use = [d for d in unique_dates if lo <= pd.Timestamp(d) <= hi]
+    if not dates_to_use:
+        return pd.DataFrame(columns=['dt', '代码', '股票名称', 'predicted_future_return'])
+
+    vol_df = factor_df[['dt', '代码']].copy()
+    vol_df['vol_20d'] = 0.0
+    unbuyable_map = load_unbuyable_stocks(data_csv, dates_to_use) if FILTER_UNBUYABLE else {}
+    combined_df, _ = run_prediction_with_vol_lambda(
+        factor_df, vol_df, dates_to_use, predict_fn, vol_lambda, top,
+        unbuyable_map=unbuyable_map, base_dir=base_dir,
+    )
+    if combined_df is None or combined_df.empty:
+        return pd.DataFrame(columns=['dt', '代码', '股票名称', 'predicted_future_return'])
+
+    # 股票名称（从行情 CSV 的简称列）
+    names = {}
+    if os.path.exists(data_csv):
+        try:
+            name_df = pd.read_csv(data_csv, encoding='utf-8-sig', usecols=['代码', '简称'])
+            name_df = name_df.drop_duplicates(subset=['代码'], keep='first')
+            names = dict(zip(name_df['代码'].astype(str), name_df['简称'].astype(str)))
+        except Exception:
+            names = {}
+    combined_df = combined_df.copy()
+    combined_df['股票名称'] = combined_df['代码'].astype(str).map(names).fillna('')
+    return combined_df[['dt', '代码', '股票名称', 'predicted_future_return']]
+
+
+def predict_latest(universe: str = "csi300", top: int = 5, model: str = "linear",
+                   vol_lambda: float = 0.0) -> list[dict]:
+    """内存版"最新信号日 top-N 选股"（predict_range 的便捷封装），供实盘交易直接调用。
+
+    返回 [{"code", "name", "score", "signal_date"}, ...]，按预测收益降序。
+    """
+    df = predict_range(universe=universe, top=top, model=model, vol_lambda=vol_lambda)
+    if df.empty:
+        return []
+    sig = pd.Timestamp(df['dt'].max()).strftime('%Y-%m-%d')
+    return [{"code": str(r["代码"]), "name": str(r["股票名称"]),
+             "score": float(r["predicted_future_return"]), "signal_date": sig}
+            for _, r in df.iterrows()]
 
 
 def main():

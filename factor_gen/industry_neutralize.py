@@ -416,6 +416,114 @@ def neutralize_by_industry(
     return pd.Series(result, index=df.index)
 
 
+def neutralize_batch_by_industry_and_mcap(
+    df: pd.DataFrame,
+    value_cols: list,
+    industry_col: str,
+    mcap_col: str | None,
+    date_col: str = 'dt',
+) -> pd.DataFrame:
+    """
+    neutralize_by_industry_and_mcap 的多列批量向量化版本，逐列结果数值等价。
+
+    原版对每列独立调用：每日每列重复 get_dummies + sklearn fit（135 列 × N 日
+    次 Python 层调用，GIL-bound 无法并行）。本版本每日只构造一次设计矩阵
+    [行业哑变量(drop_first), log_mcap, 截距]，NaN 模式相同的列分桶后一次
+    np.linalg.lstsq 批量求解（多列 RHS），残差与逐列 OLS 数学等价。
+
+    退化规则与单列版完全一致（见其 docstring）。
+    返回 DataFrame（index 同 df，columns=value_cols）。
+    """
+    value_cols = list(value_cols)
+    n, k = len(df), len(value_cols)
+
+    missing = [c for c in value_cols if c not in df.columns]
+    if missing:
+        raise KeyError(
+            f"因子列 {missing[:3]}{'...' if len(missing) > 3 else ''} 不在 df 中 "
+            f"（df 列: {list(df.columns)[:8]}）。批量中性化要求因子值列已在传入的 df 内，"
+            f"调用方需先 df[value_cols] = X[value_cols].values"
+        )
+
+    # y 矩阵：inf→nan、±1e10 裁剪（与单列版逐列处理一致）
+    Y = np.empty((n, k), dtype=np.float64)
+    for j, c in enumerate(value_cols):
+        yj = df[c].replace([np.inf, -np.inf], np.nan).values.astype(float)
+        Y[:, j] = np.where(np.isfinite(yj), np.clip(yj, -1e10, 1e10), np.nan)
+    y_valid = np.isfinite(Y)
+
+    # 行业编码为字典序 code（对齐 get_dummies 的列排序），NaN 行业 → -1（哑变量全 0 行）
+    ind_vals = df[industry_col].values
+    ind_nan = pd.isna(ind_vals)
+    clean = pd.Series(np.where(ind_nan, None, ind_vals), dtype=object)
+    uniq = sorted(clean.dropna().unique().tolist())
+    code = np.full(n, -1, dtype=np.int64)
+    if uniq:
+        cat = pd.Categorical(clean, categories=uniq)
+        code = np.where(ind_nan, -1, cat.codes).astype(np.int64)
+
+    # 市值列（与单列版一致的全 0 退化判定）
+    has_mcap = mcap_col is not None and mcap_col in df.columns
+    if has_mcap:
+        mcap_raw = pd.to_numeric(df[mcap_col], errors='coerce').fillna(0).values
+        if not np.any(np.isfinite(mcap_raw)) or np.nanmax(np.abs(mcap_raw)) < 1e-12:
+            has_mcap = False
+        else:
+            log_mcap = np.log1p(np.maximum(mcap_raw, 0))
+
+    result = np.full((n, k), np.nan)
+    # groupby.indices 给出每日行的整数位置；哑变量/截距/log_mcap 恒有限，
+    # 有效行 mask 仅由 y 决定（与单列版一致）
+    for _dt, pos_arr in df.groupby(date_col, sort=False).indices.items():
+        pos = np.asarray(pos_arr)
+        m = len(pos)
+        Yd = Y[pos]
+        mv = y_valid[pos]
+        codes_day = code[pos]
+        present = np.unique(codes_day[codes_day >= 0])
+        multi_industry = len(present) > 1
+
+        if multi_industry:
+            keep = present[1:]  # drop_first：剔除字典序最小的行业
+            D = (codes_day[:, None] == keep[None, :]).astype(np.float64)
+            if has_mcap:
+                X = np.column_stack([D, log_mcap[pos], np.ones(m)])
+            else:
+                X = np.column_stack([D, np.ones(m)])
+        elif has_mcap:
+            # 当日单行业/无行业 + 有市值：仅对 [log_mcap, 截距] 回归
+            X = np.column_stack([log_mcap[pos], np.ones(m)])
+        else:
+            # 当日单行业/无行业且无市值：纯去均值
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', category=RuntimeWarning)
+                col_mean = np.nanmean(Yd, axis=0)
+            shifted = np.where(np.isfinite(col_mean)[None, :], Yd - col_mean[None, :], np.nan)
+            result[pos] = np.where(mv, shifted, np.nan)
+            continue
+
+        if mv.all():
+            coef, *_ = np.linalg.lstsq(X, Yd, rcond=None)
+            result[pos] = Yd - X @ coef
+            continue
+
+        # 列按有效行模式分桶，同桶列批量求解
+        buckets: dict[bytes, list[int]] = {}
+        for j in range(k):
+            buckets.setdefault(mv[:, j].tobytes(), []).append(j)
+        for key, cols_j in buckets.items():
+            mask = np.frombuffer(key, dtype=bool)
+            cols_arr = np.asarray(cols_j)
+            sub = np.ix_(mask, cols_arr)
+            if int(mask.sum()) < 2:
+                result[np.ix_(pos[mask], cols_arr)] = Yd[sub]  # 样本不足保留原值
+                continue
+            coef, *_ = np.linalg.lstsq(X[mask], Yd[sub], rcond=None)
+            result[np.ix_(pos[mask], cols_arr)] = Yd[sub] - X[mask] @ coef
+
+    return pd.DataFrame(result, index=df.index, columns=value_cols)
+
+
 def neutralize_by_mcap_log(
     df: pd.DataFrame,
     value_col: str,

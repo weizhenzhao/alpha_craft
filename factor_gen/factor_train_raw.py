@@ -17,7 +17,6 @@ import json
 import argparse
 import random
 from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import Pool
 import numpy as np
 import pandas as pd
 
@@ -208,9 +207,9 @@ def build_rolling_scale_lookup(
     return lookup.drop_duplicates(subset=['dt'], keep='last')
 
 try:
-    from .industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, get_industry_categories
+    from .industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, neutralize_batch_by_industry_and_mcap, get_industry_categories
 except ImportError:
-    from industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, get_industry_categories
+    from industry_neutralize import get_industry_for_df, neutralize_by_industry, neutralize_by_mcap_log, neutralize_by_industry_and_mcap, neutralize_batch_by_industry_and_mcap, get_industry_categories
 
 try:
     from .factor_calculate import (
@@ -708,12 +707,14 @@ def add_extra_factors(
     else:
         extra_pct = np.zeros(len(df))
     if '成交量(万股)' in df.columns:
-        raw = pd.to_numeric(df['成交量(万股)'], errors='coerce').fillna(0).values
-        extra_vol = np.log1p(np.maximum(raw, 0))
+        vol_s = pd.to_numeric(df['成交量(万股)'], errors='coerce').fillna(0)
+        # 成交量5日变化 = 当日成交量 - 5个交易日前的成交量
+        # 比原始成交量更能反映短期放量/缩量趋势
+        extra_vol = vol_s.groupby(df['代码']).transform(lambda s: s - s.shift(5)).values
     else:
         extra_vol = np.zeros(len(df))
     # 注：成交金额(万元) 已移除（与总市值高度共线，横截面标准化主要反映市值效应；
-    #     成交量(万股) + 换手率(%) 已能覆盖流动性信号）
+    #     成交量5日变化 + 换手率(%) 已能覆盖流动性信号）
     if '换手率(%)' in df.columns:
         turn_raw = df['换手率(%)'].astype(str).str.replace('%', '', regex=False).str.replace(',', '')
         extra_turn = pd.to_numeric(turn_raw, errors='coerce').fillna(0).values / 100
@@ -752,11 +753,43 @@ def add_extra_factors(
     extra_stock_mom_5 = tmp['个股动量_5d'].fillna(0.0).values
     extra_stock_mom_20 = tmp['个股动量_20d'].fillna(0.0).values
 
+    # ②c 个股融资净买入占比 = (融资买入额 - 融资偿还额) / 成交额
+    # IC=-0.0206, IR=-0.225, 每年稳定为负（融资客追高被套）
+    extra_fin_net_ratio = np.zeros(len(df))
+    mtss_path = os.path.join(base_dir, 'data', f'csi300_jq', 'csi300_mtss_stock_daily.csv')
+    if os.path.exists(mtss_path):
+        try:
+            mtss = pd.read_csv(mtss_path, encoding='utf-8-sig')
+            mtss['date'] = pd.to_datetime(mtss['date'], format='mixed')
+            mtss['sec_code'] = mtss['sec_code'].str.replace('.XSHE', '.SZ').str.replace('.XSHG', '.SH')
+            mtss = mtss.rename(columns={'sec_code': '代码', 'date': 'dt'})
+            # 去重：同一股票同一日期只保留最后一条
+            mtss = mtss.drop_duplicates(subset=['代码', 'dt'], keep='last')
+            # 成交额（元）
+            if '成交金额(万元)' in df.columns:
+                amt = pd.to_numeric(df['成交金额(万元)'], errors='coerce').fillna(0).values * 1e4
+            else:
+                amt = np.zeros(len(df))
+            # 合并融资融券（确保 dt 两边都是 datetime）
+            df_mtss = df[['dt', '代码']].copy()
+            df_mtss['dt'] = pd.to_datetime(df_mtss['dt'])
+            df_mtss['成交额_元'] = amt
+            mtss['dt'] = pd.to_datetime(mtss['dt'])
+            df_mtss = df_mtss.merge(mtss[['代码', 'dt', 'fin_buy_value', 'fin_refund_value']],
+                                   on=['代码', 'dt'], how='left')
+            fin_buy = pd.to_numeric(df_mtss['fin_buy_value'], errors='coerce').fillna(0).values
+            fin_refund = pd.to_numeric(df_mtss['fin_refund_value'], errors='coerce').fillna(0).values
+            with np.errstate(divide='ignore', invalid='ignore'):
+                extra_fin_net_ratio = np.where(amt > 0, (fin_buy - fin_refund) / amt, 0.0)
+            print(f"  已加入个股融资净买入占比因子（IC=-0.021, IR=-0.225）")
+        except Exception as e:
+            print(f"  警告: 读取融资融券数据失败: {e}，融资净买入占比设为0")
+
     # ③ 合并为 alpha_* 列写入 X
     X = X.copy()
     cur = next_idx
     for i, (arr, name) in enumerate([
-        (extra_vol, '成交量(万股)'),
+        (extra_vol, '成交量5日变化'),
         (extra_turn, '换手率(%)'),
         (extra_pe, 'PE市盈率'),
         (extra_mcap, '总市值(万元)'),
@@ -765,6 +798,7 @@ def add_extra_factors(
         (extra_net_assets, '净资产'),
         (extra_stock_mom_5, '个股动量_5d'),
         (extra_stock_mom_20, '个股动量_20d'),
+        (extra_fin_net_ratio, '融资净买入占比'),
     ]):
         col = f'alpha_{cur + i}'
         X[col] = np.asarray(arr, dtype=float)
@@ -1076,28 +1110,22 @@ def main():
         print(f"  MAD 异常值截断 (k={args.mad_k}): 已对 {len(cols)} 个因子裁剪（按日横截面）")
     else:
         print(f"  MAD 异常值截断: 已禁用 (--no-mad)")
-    # 行业中性化 + 市值对数中性化（回归残差法）
-    n_neutral_workers = min(args.workers or 4, len(cols), os.cpu_count() or 4)
-    print(f"  行业中性化、市值对数中性化（alpha 因子）{'（' + str(n_neutral_workers) + ' 进程并行）' if n_neutral_workers > 1 else ''}...")
+    # 行业中性化 + 市值对数中性化（回归残差法；批量向量化，等价于逐列 OLS，
+    # 见 tests/test_neutralize_batch.py。原多进程逐列版已被替代——中性化是
+    # GIL-bound 的 Python 循环，多进程也无法有效并行且每列 pickle ~5MB）
+    print(f"  行业中性化、市值对数中性化（alpha 因子，批量向量化）...")
     df_work = df_full[['dt', '代码']].copy()
     df_work['行业类型'] = get_industry_for_df(df_work, base_dir)
     if '总市值(万元)' in df_full.columns:
         df_work['总市值(万元)'] = pd.to_numeric(df_full['总市值(万元)'], errors='coerce').fillna(0).values
     else:
         df_work['总市值(万元)'] = 0.0
-    if n_neutral_workers <= 1:
-        for col in cols:
-            df_work['_val'] = X_full[col].values
-            neutralized = neutralize_by_industry_and_mcap(
-                df_work, '_val', '行业类型', '总市值(万元)', 'dt'
-            )
-            X_full[col] = neutralized.values
-    else:
-        tasks = [(col, X_full[col].values.copy()) for col in cols]
-        with Pool(processes=n_neutral_workers, initializer=_init_neutralize_worker, initargs=(df_work, args.seed)) as pool:
-            results = pool.map(_neutralize_one_col, tasks)
-        for col, values in results:
-            X_full[col] = values
+    df_work[cols] = X_full[cols].values
+    X_neutral = neutralize_batch_by_industry_and_mcap(
+        df_work, cols, '行业类型', '总市值(万元)', 'dt'
+    )
+    for col in cols:
+        X_full[col] = X_neutral[col].values
     print("  加入额外因子：成交量、市值、基本面、个股动量（不含涨跌幅、行业动量、行业 one-hot）...")
     ind_cats = get_industry_categories(base_dir)
     X_full, valid_exprs = add_extra_factors(

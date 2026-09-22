@@ -560,6 +560,116 @@ def compute_future_return(df: pd.DataFrame, max_gap_days: int = 3) -> pd.Series:
     return pct.where(~invalid)
 
 
+def compute_forward_returns_panel(close_panel: pd.DataFrame, horizons=(1, 5, 10, 20, 60),
+                                  max_gap_factor: float = 2.5, max_gap_buffer: int = 5) -> dict:
+    """基于收盘价面板计算未来 n 日收益率面板：close_{t+n} / close_t - 1。
+
+    面板行是全市场交易日列：个股停牌日其收盘价为 NaN，对应收益率自然为 NaN 被剔除；
+    另加日历日跨度粗保护（阈值 = n*max_gap_factor + max_gap_buffer），过滤数据断层。
+    注意：n=1 的口径与 compute_future_return(max_gap_days=3) 略有差异（长假次日会被保留），
+    本函数优先保证各视野间口径一致，供 IC 衰减横向对比。
+    返回 {n: DataFrame(T×N)}，与 close_panel 同形状。
+    """
+    fwd = {}
+    date_s = pd.Series(close_panel.index)
+    for n in horizons:
+        fut = close_panel.shift(-n)
+        ret = fut / close_panel - 1
+        gap_days = (date_s.shift(-n) - date_s).dt.days
+        valid = gap_days <= (n * max_gap_factor + max_gap_buffer)
+        # where 要求条件与 DataFrame 同形状，将 (T,) 布尔沿列扩展为 (T,N)
+        valid_df = pd.DataFrame(
+            np.broadcast_to(valid.values[:, None], ret.shape),
+            index=ret.index, columns=ret.columns,
+        )
+        fwd[n] = ret.where(valid_df, np.nan)
+    return fwd
+
+
+def _daily_spearman_ic(aligned: pd.DataFrame, min_stocks: int = 2):
+    """对 MultiIndex(dt,代码) 的两列 DataFrame 按日期算横截面 Spearman IC。
+
+    先做日内秩变换再做 Pearson（等价于 Spearman，含并列平均处理），
+    避免逐日调用 corr(method='spearman') 的重复排序开销。
+    返回 [(dt, ic), ...]。
+    """
+    a_rank = aligned.iloc[:, 0].groupby(level=0).rank()
+    b_rank = aligned.iloc[:, 1].groupby(level=0).rank()
+    ranked = pd.DataFrame({'a': a_rank, 'b': b_rank})
+    out = []
+    for dt, g in ranked.groupby(level=0):
+        if len(g) < min_stocks:
+            continue
+        x = g['a'].values
+        y = g['b'].values
+        if np.std(x) == 0 or np.std(y) == 0:
+            continue
+        out.append((dt, float(np.corrcoef(x, y)[0, 1])))
+    return out
+
+
+def compute_ic_decay_table(alpha_full: pd.DataFrame, close_panel: pd.DataFrame,
+                           horizons=(1, 5, 10, 20, 60), min_days: int = 20):
+    """计算多视野 IC 衰减：t 日因子值 vs t→t+n 日收益的日频 Spearman IC。
+
+    返回 dict:
+      rows: [(n, ic均值, ic标准差, icir, 年化icir, 天数), ...]
+      daily: {n: {dt: ic}}（供外部做差分检验或画图）
+      diff_test: {dt: ic(n_long)-ic(1)}（n_long=horizons 里最大的不超过 20 的视野）
+    """
+    fwd_panels = compute_forward_returns_panel(close_panel, horizons=horizons)
+    rows = []
+    daily = {}
+    for n in horizons:
+        fwd_n = fwd_panels[n].reindex(index=alpha_full.index, columns=alpha_full.columns)
+        aligned_n = pd.DataFrame(
+            {'alpha': alpha_full.stack(), 'fwd': fwd_n.stack()}
+        ).dropna(how='any')
+        daily_n = _daily_spearman_ic(aligned_n)
+        daily[n] = dict(daily_n)
+        if daily_n:
+            ics_n = [v for _, v in daily_n]
+            m = float(np.mean(ics_n))
+            s = float(np.std(ics_n))
+            ir = m / s if s > 0 else 0.0
+            rows.append((n, m, s, ir, ir * np.sqrt(252), len(ics_n)))
+    diff_test = None
+    n_long = max([h for h in horizons if h <= 20], default=None)
+    if n_long and n_long in daily and 1 in daily:
+        common_dts = sorted(set(daily[1]) & set(daily[n_long]))
+        if len(common_dts) >= min_days:
+            diff_test = {d: daily[n_long][d] - daily[1][d] for d in common_dts}
+    return {'rows': rows, 'daily': daily, 'diff_test': diff_test}
+
+
+def format_ic_decay_table(decay: dict, n_one_label: str = '短视野锚点') -> str:
+    """把 compute_ic_decay_table 的结果渲染为多行文本表（与 calculate_alpha_ranking 输出风格一致）。"""
+    lines = []
+    rows = decay.get('rows') or []
+    if not rows:
+        return ''
+    lines.append("  多视野 IC 衰减（当日因子值 vs 未来 n 日收益, Spearman）:")
+    lines.append(f"    {'n(日)':>6} {'IC均值':>10} {'IC标准差':>10} {'ICIR':>8} {'年化ICIR':>9} {'样本天数':>8}  判读")
+    for n, m, s, ir, ir_ann, days in rows:
+        if n == 1:
+            hint = n_one_label
+        elif m < 0:
+            hint = "长视野反转 → 追涨型形态"
+        elif abs(ir) < 0.3:
+            hint = "衰减明显 → 信号偏短命"
+        else:
+            hint = "衰减缓慢 → 信号较持久"
+        lines.append(f"    {n:>6} {m:>10.4f} {s:>10.4f} {ir:>8.2f} {ir_ann:>9.2f} {days:>8}  {hint}")
+    diff = decay.get('diff_test')
+    if diff:
+        diffs = list(diff.values())
+        mean_diff = float(np.mean(diffs))
+        se = float(np.std(diffs)) / np.sqrt(len(diffs))
+        verdict = '；显著为负 → 存在短多长空的出货形态' if (mean_diff < 0 and abs(mean_diff) > 2 * se) else ''
+        lines.append(f"    [诊断] 日频 IC(20日) − IC(1日) 均值 = {mean_diff:+.4f}（t≈{mean_diff/se:+.1f}, n={len(diffs)} 天）{verdict}")
+    return '\n'.join(lines)
+
+
 def long_to_panel(df: pd.DataFrame):
     """将长表转为面板格式，与 alphas.py 构造方式一致。
     
@@ -722,7 +832,7 @@ def calculate_alpha_ranking(alpha_expr: str, csv_file: str, target_date: pd.Time
     # 计算因子 IC（日均横截面相关）与 ICIR
     # 时间对齐：alpha 为「当日 dt 的因子值」，future_return 为「当日收盘到次日收盘的收益率」；
     # 即对每个交易日 t，用 t 日因子值 与 t→t+1 收益率做横截面 Spearman 相关，再对「有次日数据」的交易日取平均。
-    alpha_stack = alpha_full.stack(dropna=False)
+    alpha_stack = alpha_full.stack()
     fr_series = df.set_index(['dt', '代码'])['future_return']
     aligned = pd.DataFrame({'alpha': alpha_stack, 'future_return': fr_series.reindex(alpha_stack.index)}).dropna(how='any')
     daily_ics = []
@@ -748,6 +858,16 @@ def calculate_alpha_ranking(alpha_expr: str, csv_file: str, target_date: pd.Time
             print(f"  |IC| 最高的 {top_k} 个交易日:")
             for dt, ic in daily_pairs[:top_k]:
                 print(f"    {dt.strftime('%Y-%m-%d')}  IC = {ic:.4f}")
+
+    # 多视野 IC 衰减：t 日因子值 vs t→t+n 日收益（n=1/5/10/20/60）
+    # 用途：若短视野 IC 为正而长视野转负，说明因子在追「拉升后均值回归」的形态（坐庄出货风险），
+    # 单看 1 日 IC 无法发现。各视野统一用面板口径（与上方 1 日 IC 的 max_gap_days=3 口径略有差异）。
+    close_panel_full = df.pivot_table(index='dt', columns='代码', values='收盘价(元)', aggfunc='first')
+    decay = compute_ic_decay_table(alpha_full, close_panel_full)
+    table_text = format_ic_decay_table(decay)
+    if table_text:
+        print()
+        print(table_text)
     
     # 移除 alpha 值为 NaN 的记录
     # target_df = target_df.dropna(subset=['alpha_value'])
