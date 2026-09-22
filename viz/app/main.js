@@ -7,15 +7,23 @@ import {
   onCrossSectionDateChange, buildCrossSectionFactorSelect,
 } from "./crossSection.js";
 import {initRollingCohort, renderRollingCohort} from "./rollingCohort.js";
+import {initFactorLab, renderFactorLab, buildFactorLabSelect} from "./factorLab.js";
 import {initLifecycle, renderLifecycle} from "./lifecycle.js";
 import {initStockModal, showStockModal} from "./stockModal.js";
 import {initUpdateBtn} from "./updateBtn.js";
+import {initLiveControl, refreshLiveControl} from "./liveControl.js";
+import {initBtReport} from "./btReport.js";
 
 // 页面 key（data-page 属性值）→ 对应 section 元素 id + 渲染函数
 const PAGES = {
   "cross-section": {elId: "pageCrossSection", render: renderCrossSection},
   "rolling-cohort": {elId: "pageRollingCohort", render: renderRollingCohort},
   "lifecycle": {elId: "pageLifecycle", render: renderLifecycle},
+  "factor-lab": {elId: "pageFactorLab", render: renderFactorLab},
+  "factor-dictionary": {elId: "pageFactorDictionary", render: renderFactorDictionary},
+  "sentiment-timing": {elId: "pageSentimentTiming", render: renderSentimentTiming},
+  "bt-report": {elId: "pageBtReport", render: renderBtReport},
+  "live-control": {elId: "pageLiveControl", render: refreshLiveControl},
 };
 const DEFAULT_PAGE = "rolling-cohort";
 
@@ -25,12 +33,16 @@ async function init() {
   buildIndexTabs();
   initCrossSection();
   initRollingCohort({onJumpA: jumpToCrossSection, onJumpE: jumpToLifecycle});
+  initFactorLab();
   initLifecycle();
   initStockModal();
   initUpdateBtn({onRefresh: refreshAfterUpdate});
+  initLiveControl();
+  initBtReport();
   await loadICCache();
   await loadCrossSectionDates();
   await refreshCrossSectionFactors();
+  await buildFactorLabSelect();
   switchPage(pageFromHash());
 }
 
@@ -52,9 +64,11 @@ function buildIndexTabs() {
       await loadICCache();
       await loadCrossSectionDates();
       await refreshCrossSectionFactors();
+      await buildFactorLabSelect();
       renderCrossSection();
       renderRollingCohort();
       renderLifecycle();
+      renderBtReport();
     };
     el.appendChild(d);
   }
@@ -77,11 +91,42 @@ function switchPage(page) {
   if (location.hash !== "#" + page) history.replaceState(null, "", "#" + page);
 }
 
+// ---- 因子字典 iframe ----
+function renderFactorDictionary() {
+  const frame = document.getElementById("factorDictionaryFrame");
+  if (!frame) return;
+  const target = `/factor_dictionary?index=${state.index}`;
+  // 首次加载或指数切换时更新 src
+  const current = frame.getAttribute("src") || "";
+  if (current !== target) frame.setAttribute("src", target);
+}
+
+// ---- 大盘择时 iframe ----
+function renderSentimentTiming() {
+  const frame = document.getElementById("sentimentTimingFrame");
+  if (!frame) return;
+  const target = `/sentiment_timing`;
+  const current = frame.getAttribute("src") || "";
+  if (current !== target) frame.setAttribute("src", target);
+}
+
+function renderBtReport() {
+  const frame = document.getElementById("btReportFrame");
+  if (!frame) return;
+  const target = `/bt_report?index=${state.index}`;
+  const current = frame.getAttribute("src") || "";
+  if (current !== target) frame.setAttribute("src", target);
+}
+
 // URL hash → 页面（支持直接通过 URL 打开指定页面，用于截图等场景）
 function pageFromHash() {
   const h = location.hash.replace(/^#/, "");
   return PAGES[h] ? h : DEFAULT_PAGE;
 }
+
+// 直接改 URL 锚点（如地址栏改 #rolling-cohort、外部链接跳转）时同步切页；
+// 浏览器对纯 hash 变化不重载页面，必须监听 hashchange。
+window.addEventListener("hashchange", () => switchPage(pageFromHash()));
 
 // ---- 因子跳转（从滚动 cohort 表点击触发） ----
 function jumpToCrossSection(name) {

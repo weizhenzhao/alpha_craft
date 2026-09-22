@@ -1,5 +1,5 @@
 // 全局静态常量：股票池、因子主族配色、Plotly 默认布局、阈值
-export const INDEX_KEYS = ["csi300", "csi500", "csi1000"];
+export const INDEX_KEYS = ["csi300"];  // 中证500/1000 先藏，只看沪深300
 
 // 因子主族：与 factor_gen/build_factor_category_map.py 的 7 类英文分类对齐
 // （factors.json 的 family 字段就是这些英文 key；展示层用 FAM_LABEL 转中文）

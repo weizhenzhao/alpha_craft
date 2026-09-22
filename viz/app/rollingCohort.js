@@ -195,6 +195,81 @@ function renderCohortSelect(r) {
   if (r.cohorts.length) sel.value = r.cohorts[r.cohorts.length - 1].cohort_date;
 }
 
+/**
+ * 因子分组收益图已迁移到「因子单测」页（factorLab.js）；
+ * 本页不再渲染多因子对比图。以下函数保留导出供潜在复用。
+ */
+export async function renderCohortGroupReturns() {
+  const el = document.getElementById("cohortGroupReturns");
+  const noteEl = document.getElementById("cohortGrNote");
+  if (!el) return;
+  const r = state.rolling[state.index];
+  const sel = document.getElementById("cohortSelect");
+  if (!r || !r.cohorts || !sel || !sel.value) { el.innerHTML = ""; return; }
+  const scope = document.getElementById("rollingScope").value;
+  const currentDate = r.cohorts.length ? r.cohorts[r.cohorts.length - 1].cohort_date : sel.value;
+  const targetDate = scope === "current" ? currentDate : sel.value;
+  const c = r.cohorts.find((x) => x.cohort_date === targetDate);
+  if (!c) { el.innerHTML = ""; return; }
+  const freqSel = document.getElementById("cohortGrFreq");
+  const pctSel = document.getElementById("cohortGrPct");
+  const freq = freqSel ? freqSel.value : "W";
+  const topPct = pctSel ? pctSel.value : "0.2";
+  const factors = c.selected.slice(0, 12); // 图例最多 12 个因子，避免糊成一团
+  if (noteEl) {
+    noteEl.textContent = `cohort ${targetDate} · ${factors.length}/${c.selected.length} 个因子（按筛选IC排序取前12） · 每期 Top ${Math.round(topPct*100)}% 做多 − Bottom ${Math.round(topPct*100)}% 做空`;
+  }
+  if (!factors.length) { el.innerHTML = ""; return; }
+  Plotly.react(el, [], {...LAYOUT, title: "加载中..."}, {responsive: true});
+  const results = await Promise.all(
+    factors.map((f) => api.factorGroupReturns(state.index, f.name, freq, topPct).catch(() => null))
+  );
+  // 所有因子共用时间轴（取最长的一条；缺失日当 0 处理会在对冲语义下失真，这里直接对齐到最长序列）
+  let dates = [];
+  for (const d of results) if (d && !d.error && d.dates.length > dates.length) dates = d.dates;
+  const dateIdx = new Map(dates.map((x, i) => [x, i]));
+  const traces = [];
+  const POS_COLOR = "rgba(220,38,38,.85)";   // 正收益 = 红（A股习惯）
+  const NEG_COLOR = "rgba(22,163,74,.85)";   // 负收益 = 绿
+  factors.forEach((f, i) => {
+    const d = results[i];
+    if (!d || d.error) return;
+    const y = new Array(dates.length).fill(null);
+    d.dates.forEach((x, j) => { const k = dateIdx.get(x); if (k != null) y[k] = d.rets_pct[j]; });
+    const yPos = y.map((v) => (v != null && v > 0 ? v : null));
+    const yNeg = y.map((v) => (v != null && v <= 0 ? v : null));
+    const ic = c.selected.find((s) => s.name === f.name)?.ic;
+    const label = ic == null ? f.name : `${f.name}(${ic > 0 ? "+" : ""}${ic.toFixed(3)})`;
+    const per = freq === "W" ? "周" : "日";
+    traces.push({
+      type: "bar", name: label, x: dates, y: yPos,
+      marker: {color: POS_COLOR},
+      hovertemplate: `%{fullData.name}<br>${per} %{x}: +%{y:.2f}%<extra></extra>`,
+      offsetgroup: i, legendgroup: label,
+    });
+    traces.push({
+      type: "bar", name: label, x: dates, y: yNeg,
+      marker: {color: NEG_COLOR},
+      hovertemplate: `%{fullData.name}<br>${per} %{x}: %{y:.2f}%<extra></extra>`,
+      offsetgroup: i, legendgroup: label, showlegend: false,
+    });
+  });
+  if (!traces.length) {
+    Plotly.react(el, [], {...LAYOUT, title: "无数据"}, {responsive: true});
+    return;
+  }
+  Plotly.react(el, traces, {
+    ...LAYOUT,
+    title: `入选因子多空收益（${freq === "W" ? "按周" : "按天"}，Top${Math.round(topPct*100)}% − Bottom${Math.round(topPct*100)}%，%）`,
+    barmode: "group",
+    height: 460,
+    margin: {...LAYOUT.margin, b: 90, t: 50},
+    legend: {font: {family: LAYOUT.font.family, size: 10}, orientation: "h", y: -0.18},
+    xaxis: {type: "category", tickangle: 45, tickfont: {family: LAYOUT.font.family, size: 9}, gridcolor: "#e6ecf3", automargin: true, nticks: Math.min(24, dates.length)},
+    yaxis: {...LAYOUT.yaxis, title: "多空收益 %", zeroline: true, zerolinecolor: "#64748b"},
+  }, {responsive: true});
+}
+
 /** 渲染当前选中 cohort 的入选因子明细表（按 60 日 IC 均值排序）。 */
 export function renderCohortTable() {
   const r = state.rolling[state.index];

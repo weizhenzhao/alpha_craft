@@ -257,6 +257,10 @@ function renderCrossSectionModelPicks(date) {
         el.innerHTML = "";
         return;
       }
+      if (d.predict_syncing) {
+        noteEl.innerHTML = `信号日 <b>${d.signal_date}</b> 收盘后预测 · 持仓日 <b>${d.hold_date}</b> 持仓 · <span class="pill warn">预测文件落后于数据，正在后台重算…约1分钟后自动刷新</span>`;
+        pollPredictSync(date);
+      }
       const portStr = d.portfolio_ret == null ? "（当日收益待更新）" : signedPct(d.portfolio_ret);
       const portCls = signClass(d.portfolio_ret);
       noteEl.innerHTML = `信号日 <b>${d.signal_date}</b> 收盘后预测 · 持仓日 <b>${d.hold_date}</b> 持仓 · 组合持仓日收益 <b class="${portCls}">${portStr}</b> · 共 ${d.n} 只`;
@@ -277,4 +281,18 @@ function renderCrossSectionModelPicks(date) {
     .catch((e) => {
       noteEl.innerHTML = `<span class="err">加载失败: ${e.message}</span>`;
     });
+}
+
+// predict 自愈轮询：后端重算完成后自动重渲染选股表
+let _predSyncTimer = null;
+function pollPredictSync(date) {
+  if (_predSyncTimer) return;
+  _predSyncTimer = setInterval(async () => {
+    let s;
+    try { s = await api.predictSyncStatus(); } catch (e) { return; }
+    if (!s || s.running) return;
+    clearInterval(_predSyncTimer);
+    _predSyncTimer = null;
+    renderCrossSectionModelPicks(date);   // 重算完成，重新拉取
+  }, 5000);
 }

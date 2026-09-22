@@ -71,6 +71,9 @@ export const api = {
   /** @param {string} index @param {string} date @param {string} factor @returns {Promise<CrossData>} */
   cross: (index, date, factor) =>
     fetchJson(`/api/cross?${qs({index, date, factor})}`, {key: "cross"}),
+  /** @param {string} index @param {string} factor @param {string} freq D|W @param {number} topPct @returns {Promise<any>} */
+  factorGroupReturns: (index, factor, freq, topPct) =>
+    fetchJson(`/api/factor_group_returns?${qs({index, factor, freq, top_pct: topPct})}`, {key: "fgr"}),
   /** @param {string} index @param {string} date @returns {Promise<HealthyFactorsData>} */
   healthyFactors: (index, date) =>
     fetchJson(`/api/healthy_factors?${qs({index, date})}`, {key: "healthy"}),
@@ -90,4 +93,19 @@ export const api = {
   updateData: (index) => fetchJson(`/api/update_data?${qs({index})}`),
   /** @returns {Promise<{running: boolean, step?: string, step_i?: number, n_steps?: number, error?: string}>} */
   updateStatus: () => fetchJson("/api/update_status"),
+  // ---- 实盘控制（live_daemon / live_pipeline）----
+  daemonStart: () => fetchJson("/api/live/daemon_start"),
+  daemonStop: () => fetchJson("/api/live/daemon_stop"),
+  /** @returns {Promise<{running: boolean, pid?: number, log: string[], kill_switch_on: boolean, job: Object}>} */
+  daemonStatus: () => fetchJson("/api/live/daemon_status", {key: "live"}),
+  /** @param {string} mode daily|buy|sell|status|ping|test_order */
+  pipelineRun: (mode) => fetchJson(`/api/live/pipeline?${qs({mode})}`),
+  killSwitch: (setTo) => fetchJson(`/api/live/kill_switch${setTo ? `?set=${setTo}` : ""}`),
+  /** @returns {Promise<{running: boolean, error?: string|null, finished_at?: string|null}>} */
+  predictSyncStatus: () => fetchJson("/api/predict_sync_status"),
+  // ---- 策略回测报告重算 ----
+  /** @param {string} index @returns {Promise<{ok?: boolean, busy?: boolean, started?: boolean, error?: string}>} */
+  btRegen: (index) => fetchJson(`/api/bt_report/regen?${qs({index})}`),
+  /** @returns {Promise<{running: boolean, log?: string[], error?: string|null, finished_at?: string|null}>} */
+  btStatus: () => fetchJson("/api/bt_report/status", {key: "bt"}),
 };

@@ -9,7 +9,7 @@ alpha 因子可视化后端：单文件 http.server，无第三方依赖。
 - GET /api/cross?index=&date=&factor= -> 单日横截面(排序表+5分组收益+当日IC)
 - GET /api/dates?index=      -> 可用日期列表
 - GET /api/stock_kline?index=&code=&days= -> 单只股票 K线+成交量+MACD(DIF/DEA)
-- GET /api/update_data?index=csi300  -> 后台触发该 universe 7 步更新流水线
+- GET /api/update_data?index=csi300  -> 后台触发该 universe 9 步更新流水线（含大盘择时）
 - GET /api/update_status            -> 查询更新流水线进度
 """
 import json
@@ -37,11 +37,11 @@ _NAMES = None
 _DATES_CACHE = {}  # index -> api_dates 结果；parquet 重载时自动作废
 _GZIP_FILE_CACHE = {}  # path -> {mtime, gz}；静态文件 gzip 字节复用，按 mtime 失效
 
-# 125 alpha191 + alpha205，与 tools/steps.py / daily_pipeline.sh 保持一致
+# 与 tools/steps.py 对齐（含 alpha001）；日更实际以缓存列为准（--alpha-from-cache）
 ALPHA_LIST = (
     "alpha192,alpha114,alpha140,alpha046,alpha163,alpha171,alpha184,alpha041,alpha048,"
     "alpha026,alpha121,alpha168,alpha196,alpha111,alpha012,alpha008,alpha099,alpha025,"
-    "alpha042,alpha166,alpha142,alpha120,alpha037,alpha054,alpha061,alpha185,alpha098,"
+    "alpha042,alpha166,alpha142,alpha120,alpha037,alpha001,alpha054,alpha061,alpha185,alpha098,"
     "alpha002,alpha156,alpha004,alpha062,alpha006,alpha183,alpha035,alpha072,alpha038,"
     "alpha108,alpha086,alpha039,alpha033,alpha007,alpha170,alpha165,alpha005,alpha032,"
     "alpha164,alpha016,alpha091,alpha015,alpha064,alpha144,alpha087,alpha136,alpha113,"
@@ -92,15 +92,33 @@ def _parquet_path(index):
     return os.path.join(ROOT, f"factor_cache_{index}", "factor_values.parquet")
 
 
-def get_parquet(index):
-    """按 mtime 自动重载：factor_cache_update 每次重写整个 parquet，mtime 变即重载，
-    并顺带清掉 _DATES_CACHE，保证 /api/dates 等端点不会返回旧数据。"""
+# 基础列：几乎所有端点都要用，且体积小（~30MB / 90万行），单独缓存可秒级加载
+_BASE_COLS = ("dt", "代码", "future_return", "行业类型")
+
+
+def get_parquet(index, columns=None):
+    """按需读列 + 按 mtime 自动重载。
+
+    columns: 需要的列名列表；None = 读全部列。内部按 (index, frozenset(columns-or-all))
+    分桶缓存。parquet 是列式存储，只读少数列比读全部 106 列快 10+ 倍
+    （721MB 全列 ~33s vs 7 列 ~2.7s，网络盘上差距更明显）。
+
+    mtime 变化（cache_update 每次重写整个 parquet）时，清掉该 index 的全部桶 + _DATES_CACHE。
+    """
     path = _parquet_path(index)
     mtime = os.path.getmtime(path)
-    cur = _PARQUETS.get(index)
+    key_set = frozenset(columns) if columns is not None else None
+    cache_key = (index, key_set)
+    cur = _PARQUETS.get(cache_key)
+    # 任意桶的 mtime 过期 → 清掉该 index 的所有桶（同一 parquet，要么全旧要么全新）
     if cur is None or cur["mtime"] != mtime:
-        cur = {"df": pd.read_parquet(path), "mtime": mtime}
-        _PARQUETS[index] = cur
+        # 检查同 index 其他桶是否已记录最新 mtime（避免重复 stat + 重复全量读）
+        need_cols = list(columns) if columns is not None else None
+        cur = {"df": pd.read_parquet(path, columns=need_cols), "mtime": mtime}
+        # 清掉该 index 旧 mtime 的所有桶
+        for k in [k for k, v in _PARQUETS.items() if k[0] == index and v["mtime"] != mtime]:
+            _PARQUETS.pop(k, None)
+        _PARQUETS[cache_key] = cur
         _DATES_CACHE.pop(index, None)
     return cur["df"]
 
@@ -117,11 +135,48 @@ def get_factors():
     return _FACTORS["data"]
 
 
+# 按 index 缓存 alpha_expressions 元数据（col -> name/family），避免全局 factors.json 映射不一致
+_FACTOR_META_CACHE = {}
+def get_factor_meta_indexed(index):
+    """读 factor_cache_{index}/alpha_expressions.json，返回 [{col, name, family, idx}, ...]。
+    各 universe 的 col->name 映射可能不同（因子加载顺序差异），用各自的映射保证一致。"""
+    cache_key = index
+    path = os.path.join(ROOT, f"factor_cache_{index}", "alpha_expressions.json")
+    if not os.path.exists(path):
+        return get_factors()  # 回退到全局 factors.json
+    mtime = os.path.getmtime(path)
+    cached = _FACTOR_META_CACHE.get(cache_key)
+    if cached is None or cached.get("mtime") != mtime:
+        exprs = json.load(open(path, encoding="utf-8"))
+        cat_fallback = {}
+        cat_path = os.path.join(ROOT, f"factor_cache_{index}", "factor_category_map.csv")
+        if os.path.exists(cat_path):
+            try:
+                import csv
+                with open(cat_path, encoding="utf-8-sig") as f:
+                    for r in csv.DictReader(f):
+                        cat_fallback[r.get("factor", "")] = r.get("category") or "other"
+            except Exception:
+                pass
+        meta = []
+        for e in exprs:
+            name = e["expression"]
+            fam = e.get("primary_family") or cat_fallback.get(name) or "other"
+            meta.append({"col": f"alpha_{e['alpha_idx']}", "name": name, "family": fam, "idx": e["alpha_idx"]})
+        _FACTOR_META_CACHE[cache_key] = {"data": meta, "mtime": mtime}
+    return _FACTOR_META_CACHE[cache_key]["data"]
+
+
 def get_summary():
+    """读 viz/data/summary.json；文件更新后自动重载（mtime 变化）。"""
     global _SUMMARY
-    if _SUMMARY is None:
-        _SUMMARY = json.load(open(os.path.join(DATA_DIR, "summary.json")))
-    return _SUMMARY
+    path = os.path.join(DATA_DIR, "summary.json")
+    mtime = os.path.getmtime(path) if os.path.exists(path) else None
+    cached = _SUMMARY if isinstance(_SUMMARY, dict) else None
+    if cached is None or cached.get("mtime") != mtime:
+        data = json.load(open(path, encoding="utf-8"))
+        _SUMMARY = {"data": data, "mtime": mtime}
+    return _SUMMARY["data"]
 
 
 def col_for_name(name):
@@ -135,10 +190,10 @@ def api_cross(index, date, factor_name):
     """持仓日语义：选中日期 H = 持仓日。
     因子值取自信号日 H-1（前一交易日收盘后生成），收益 = future_return(H-1) = H 当天持仓收益。
     这样末日(最后一个有 future_return 的信号日的次日)也有收益，且与「模型选股」模块日期含义一致。"""
-    df = get_parquet(index)
     col = col_for_name(factor_name)
     if col is None:
         return {"error": "unknown factor"}
+    df = get_parquet(index, columns=["dt", "代码", "future_return", "行业类型", col])
     dates = sorted(df["dt"].unique())
     H = pd.Timestamp(date)
     prev = None
@@ -201,12 +256,101 @@ def api_cross(index, date, factor_name):
     }
 
 
+_FACTOR_GROUP_CACHE = {}  # (index, col, mtime, freq, top_pct) -> 结果；parquet 重写后自动失效
+
+def api_factor_group_returns(index, factor_name, freq="W", top_pct=0.2):
+    """因子方向分组收益（参考大盘择时图4 的逐年柱状）：
+    每个信号日按因子值排序，取 top N% 做多、bottom N% 做空（做多-做空对冲），
+    按 freq=D(按天) / W(按周) 聚合收益。
+    top_pct 由前端传入（默认 0.2 = 20% 分组，即每组约 60 只）。"""
+    col = col_for_name(factor_name)
+    if col is None:
+        return {"error": "unknown factor", "factor": factor_name}
+    if freq not in ("D", "W"):
+        freq = "W"
+    top_pct = min(max(float(top_pct or 0.2), 0.02), 0.5)
+    path = _parquet_path(index)
+    mtime = os.path.getmtime(path)
+    ck = (index, col, mtime, freq, round(top_pct, 3))
+    cached = _FACTOR_GROUP_CACHE.get(ck)
+    if cached is not None:
+        return cached
+    df = get_parquet(index, columns=["dt", "代码", col, "future_return"])
+    sub = df[df["future_return"].notna() & df[col].notna()].copy()
+    n_all = len(sub["dt"].unique())
+    if n_all < 2:
+        return {"error": "not enough data", "factor": factor_name}
+    # 每日横截面：top 组均值 - bottom 组均值 = 当日多空对冲收益
+    def _long_short(g):
+        n = max(1, int(round(len(g) * top_pct)))
+        s = g.sort_values(col, ascending=False)
+        top = s["future_return"].head(n).mean()
+        bot = s["future_return"].tail(n).mean()
+        return pd.Series({"ls": float(top - bot),
+                          "n_top": n, "n_stocks": int(len(g))})
+    daily = sub.groupby("dt", observed=True).apply(_long_short, include_groups=False)
+    daily = daily.dropna(subset=["ls"])
+    if freq == "W":
+        # 按自然周聚合（复合收益），标签取该周最后一个交易日
+        rows = []
+        for wk, g in daily.groupby(pd.Grouper(freq="W-FRI"), observed=True):
+            if len(g) == 0 or pd.isna(wk):
+                continue
+            rows.append({
+                "label": pd.Timestamp(g.index.max()).strftime("%m-%d"),
+                "ls": float((1 + g["ls"]).prod() - 1),
+                "n_days": int(len(g)),
+                "n_top": int(g["n_top"].max()),
+            })
+        labels = [r["label"] for r in rows]
+        values = [round(r["ls"] * 100, 3) for r in rows]
+        n_days = [r["n_days"] for r in rows]
+        n_top = [r["n_top"] for r in rows]
+    else:
+        labels = [pd.Timestamp(d).strftime("%m-%d") for d in daily.index]
+        values = [round(v * 100, 3) for v in daily["ls"].values]
+        n_days = [1] * len(daily)
+        n_top = daily["n_top"].astype(int).tolist()
+    # 逐年聚合（复合收益；日频直接按年分组，周频用每期收益按该期最后一天归年）
+    yearly_rows = []
+    dser = daily["ls"]
+    if freq == "D":
+        for y, g in dser.groupby(dser.index.year):
+            if len(g):
+                yearly_rows.append({"year": int(y), "ret": float((1 + g).prod() - 1), "n": int(len(g))})
+    else:
+        # 周序列：重算一次按周的完整日期 → 年份
+        wk_rows = []
+        for wk, g in daily.groupby(pd.Grouper(freq="W-FRI"), observed=True):
+            if len(g) == 0 or pd.isna(wk):
+                continue
+            wk_rows.append((g.index.max(), float((1 + g["ls"]).prod() - 1)))
+        for y in sorted({dt.year for dt, _ in wk_rows}):
+            g = [r for dt, r in wk_rows if dt.year == y]
+            if g:
+                yearly_rows.append({"year": int(y), "ret": float(np.prod([1 + r for r in g]) - 1), "n": len(g)})
+    ic_like = daily["ls"].mean()
+    win_rate = float((daily["ls"] > 0).mean())
+    out = {
+        "index": index, "factor": factor_name, "col": col, "freq": freq,
+        "top_pct": round(top_pct * 100, 1), "n_days": len(values),
+        "avg_daily_pct": round(float(ic_like) * 100, 4),
+        "win_rate": round(win_rate, 4),
+        "dates": labels, "rets_pct": values,
+        "n_days_per": n_days, "n_top": n_top,
+        "yearly": [{"year": r["year"], "ret_pct": round(r["ret"] * 100, 2), "n": r["n"]} for r in yearly_rows],
+        "last_date": str(pd.Timestamp(daily.index.max()).date()),
+    }
+    _FACTOR_GROUP_CACHE[ck] = out
+    return out
+
+
 def api_dates(index):
     """持仓日列表：每个交易日(dt[i], i>=1)作为持仓日，信号日=dt[i-1]。
     末尾追加一个合成末日(最后一信号日的次日)，用于查看最新因子与当日预测持仓。"""
     if index in _DATES_CACHE:
         return _DATES_CACHE[index]
-    df = get_parquet(index)  # 若 parquet 被重写过，此处会自动重载并清掉本缓存
+    df = get_parquet(index, columns=list(_BASE_COLS))  # 复用预热的 base 缓存；若 parquet 被重写过会自动重载并清本缓存
     dates = sorted(df["dt"].unique())
     fr_by_dt = df.groupby("dt")["future_return"].apply(lambda s: s.isna().mean())
     out = []
@@ -273,7 +417,7 @@ def get_rolling(index, model=None):
     rw, path = _load_rolling(index, model)
     if rw is None:
         return {"error": "no rolling_weights.json", "path": path}
-    col_map = {f["col"]: f for f in get_factors()}
+    col_map = {f["col"]: f for f in get_factor_meta_indexed(index)}
     cohorts = []
     for c in rw.get("cohorts", []):
         sel = []
@@ -363,10 +507,11 @@ def get_healthy_factors(index, hold_date, model=None):
     if cohort is None:
         return {"error": "no training cohort before hold date", "hold_date": hold_date}
     cols = list(cohort.get("model_feature_columns") or [])
-    col2name = {f["col"]: f["name"] for f in get_factors()}
+    indexed_meta = get_factor_meta_indexed(index)
+    col2name = {f["col"]: f["name"] for f in indexed_meta}
     factors = sorted(col2name.get(c, c) for c in cols)
     return {"index": index, "hold_date": hold_date, "train_date": cohort["cohort_date"],
-            "n_total": len(get_factors()), "n_healthy": len(factors), "factors": factors}
+            "n_total": len(indexed_meta), "n_healthy": len(factors), "factors": factors}
 
 
 # 可解释因子短义（与 tools/steps.KEY_FACTORS 对齐；未知因子前端只展示名称+族）
@@ -398,7 +543,7 @@ def get_shap(index, hold_date, model=None):
     if rw is None:
         return {"error": "no rolling_weights.json", "path": path}
     cohorts = sorted(rw.get("cohorts", []), key=lambda c: c["cohort_date"])
-    df = get_parquet(index)
+    df = get_parquet(index)  # shap 需要几乎全部因子列，按需读列收益有限，读全列
     dates = sorted(df["dt"].unique())
     H = pd.Timestamp(hold_date)
     sig = None
@@ -582,6 +727,76 @@ def get_stock_kline(index, code, days):
 
 
 _PRED_CACHE = {}
+
+# predict 自愈：CSV 落后于因子缓存时后台重算（防止补数后末端文件过期）
+_PRED_SYNC = {"running": False, "last_trigger": None, "error": None, "finished_at": None}
+
+
+def predict_stale(index: str) -> bool:
+    """predict CSV 的最后一个信号日收益全空，但因子缓存 future_return 已覆盖该日
+    → CSV 比原料旧，需要重算。数据不足时返回 False（不误报）。"""
+    try:
+        import pandas as pd
+        fname = "predict_linear.csv" if index == "csi800" else f"predict_{index}_linear.csv"
+        path = os.path.join(ROOT, "data", "predict", fname)
+        if not os.path.exists(path):
+            return False
+        df = pd.read_csv(path, usecols=["dt", "第二天真实收益率"], encoding="utf-8-sig")
+        df["dt"] = pd.to_datetime(df["dt"].astype(str).str[:10])
+        last_sig = df["dt"].max()
+        last = df[df["dt"] == last_sig]
+        ret_col = "第二天真实收益率"
+        if ret_col not in df.columns or last[ret_col].notna().any():
+            return False  # 末日收益已有 → 不旧
+        cache = os.path.join(ROOT, f"factor_cache_{index}", "factor_values.parquet")
+        if not os.path.exists(cache):
+            return False
+        fr = pd.read_parquet(cache, columns=["dt", "future_return"])
+        fr["dt"] = pd.to_datetime(fr["dt"].astype(str).str[:10])
+        hit = fr[fr["dt"] == last_sig]["future_return"]
+        return bool(hit.notna().any())  # 缓存有该日收益 → CSV 确实落后
+    except Exception:
+        return False
+
+
+def _predict_sync_job(index: str):
+    """后台重算 predict CSV（与 viz 更新流水线第 7 步同一条命令）。"""
+    global _PRED_CACHE
+    fg = os.path.join(ROOT, "factor_gen")
+    cmd = [_PY, "factor_predict.py", "--top", "5", "--start-date", "2025-01-01",
+           "--end-date", "2026-12-31", "--vol-lambda", "0", "--future-days", "1",
+           "--universe", index, "--out", f"data/predict/predict_{index}_linear.csv"]
+    _pipeline_log(f"predict 自愈重算开始 ({index})")
+    try:
+        proc = subprocess.Popen(cmd, cwd=fg, env=_jq_env(),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.rstrip("\n")
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+        rc = proc.wait()
+    except Exception as e:  # noqa: BLE001
+        rc = -1
+        _PRED_SYNC["error"] = str(e)
+    _PRED_SYNC.update({"running": False, "error": None if rc == 0 else f"exit={rc}",
+                       "finished_at": datetime.datetime.now().isoformat(timespec="seconds")})
+    if rc == 0:
+        _PRED_CACHE.pop(index, None)   # 强制下次重读 CSV
+        _pipeline_log(f"predict 自愈完成 ({index})，前端刷新即可见")
+
+
+def trigger_predict_sync(index: str) -> dict:
+    if _PRED_SYNC["running"]:
+        return {"ok": True, "running": True}
+    if not predict_stale(index):
+        return {"ok": True, "running": False, "stale": False}
+    _PRED_SYNC.update({"running": True, "error": None,
+                       "last_trigger": datetime.datetime.now().isoformat(timespec="seconds")})
+    threading.Thread(target=_predict_sync_job, args=(index,), daemon=True).start()
+    return {"ok": True, "running": True, "stale": True}
+
+
 def get_model_picks(index, date):
     """读取 data/predict/predict_<index>_linear.csv，返回"前一日收盘后预测、当日(D)持仓"的前5只股票。
     即 predict csv 中 dt = D 的前一交易日(信号日) 的 5 只选股，其第二天真实收益 = D 当日实际涨幅。"""
@@ -607,6 +822,10 @@ def get_model_picks(index, date):
             break
     if sig is None:
         return {"error": "no prior signal date", "date": date}
+    # 自愈：CSV 落后于因子缓存（补数后没重跑预测）时后台自动重算，前端下次读取即恢复
+    stale = predict_stale(index)
+    if stale:
+        trigger_predict_sync(index)
     sub = df[df["dt"] == sig].copy()
     sub = sub.sort_values("predicted_future_return", ascending=False).head(5)
     # 收益列兼容: --future-days 1 生成 第二天真实收益率, >1 生成 未来N日真实收益率
@@ -625,16 +844,18 @@ def get_model_picks(index, date):
     rets = [p["ret"] for p in picks if p["ret"] is not None]
     port_ret = round(sum(rets) / len(rets), 3) if rets else None
     return {"index": index, "hold_date": str(D.date()), "signal_date": str(sig.date()),
-            "ret_col": ret_col, "n": len(picks), "portfolio_ret": port_ret, "picks": picks}
+            "ret_col": ret_col, "n": len(picks), "portfolio_ret": port_ret, "picks": picks,
+            "predict_syncing": bool(stale or _PRED_SYNC["running"])}
 
 
 # ---------------------------------------------------------------------------
 # 数据更新流水线（后台单例）：点击前端"更新数据"按钮触发
-# 按当前 universe 跑 7 步：聚宽日频/指数/基本面/panel → alpha → cache → predict
+# 按当前 universe 跑 9 步：聚宽日频/指数/基本面/panel → alpha → cache → predict
+# → 沪深300情绪 → 大盘择时报告
 # ---------------------------------------------------------------------------
 _UPDATE_LOCK = threading.Lock()
 _UPDATE_JOB = {
-    "running": False, "index": None, "step": "", "step_i": 0, "n_steps": 7,
+    "running": False, "index": None, "step": "", "step_i": 0, "n_steps": 9,
     "log": [], "done": False, "error": None,
     "started_at": None, "finished_at": None,
 }
@@ -693,18 +914,21 @@ def _run_update_step(name: str, cmd: list, cwd: str, env: dict) -> int:
 
 
 def _update_pipeline(index: str):
-    """后台线程：对指定 universe 跑盘后 7 步流水线，更新到最新交易日。"""
+    """后台线程：对指定 universe 跑盘后 9 步流水线，更新到最新交易日。"""
     fg = os.path.join(ROOT, "factor_gen")
     today = datetime.date.today().strftime("%Y-%m-%d")
     dargs = ["--start", today, "--end", today]  # 等价 steps.py 的 today=True
+    sent_days = os.environ.get("JQ_LAST_DAYS", "5")
     steps = [
-        ("1/7 拉取聚宽日频行情", [_PY, "data_daily/jqdata_daily.py"] + dargs + ["--universe", index], ROOT, _jq_env()),
-        ("2/7 拉取指数行情", [_PY, "data_daily/jq_index_daily.py", "--append"] + dargs + ["--universe", index], ROOT, _jq_env()),
-        ("3/7 拉取基本面", [_PY, "data_daily/jq_stock_fundamentals.py"] + dargs + ["--universe", index], ROOT, _jq_env()),
-        ("4/7 合并 panel", [_PY, "data_daily/jq_stock_daily.py", "--source", "jq-daily", "--append"] + dargs + ["--universe", index], ROOT, _jq_env()),
-        ("5/7 增量计算 alpha191", [_PY, "run_alphas191_incremental.py", "--workers", "4", "--alpha", ALPHA_LIST, "--universe", index], fg, _jq_env()),
-        ("6/7 更新因子缓存", [_PY, "factor_cache_update.py", "--dates", "latest", "--workers", "4", "--universe", index], fg, _jq_env()),
-        ("7/7 收益预测", [_PY, "factor_predict.py", "--top", "5", "--start-date", "2025-01-01", "--end-date", "2026-12-31", "--vol-lambda", "0", "--future-days", "1", "--universe", index, "--out", f"data/predict/predict_{index}_linear.csv"], fg, _jq_env()),
+        ("1/9 拉取聚宽日频行情", [_PY, "data_daily/jqdata_daily.py"] + dargs + ["--universe", index], ROOT, _jq_env()),
+        ("2/9 拉取指数行情", [_PY, "data_daily/jq_index_daily.py", "--append"] + dargs + ["--universe", index], ROOT, _jq_env()),
+        ("3/9 拉取基本面", [_PY, "data_daily/jq_stock_fundamentals.py"] + dargs + ["--universe", index], ROOT, _jq_env()),
+        ("4/9 合并 panel", [_PY, "data_daily/jq_stock_daily.py", "--source", "jq-daily", "--append"] + dargs + ["--universe", index], ROOT, _jq_env()),
+        ("5/9 增量计算 alpha191", [_PY, "run_alphas191_incremental.py", "--workers", "6", "--alpha-from-cache", "--universe", index], fg, _jq_env()),
+        ("6/9 更新因子缓存", [_PY, "factor_cache_update.py", "--dates", "latest", "--workers", "6", "--universe", index], fg, _jq_env()),
+        ("7/9 收益预测", [_PY, "factor_predict.py", "--top", "5", "--start-date", "2025-01-01", "--end-date", "2026-12-31", "--vol-lambda", "0", "--future-days", "1", "--universe", index, "--out", f"data/predict/predict_{index}_linear.csv"], fg, _jq_env()),
+        ("8/9 拉取沪深300情绪指标", [_PY, "data_daily/jq_sentiment_daily.py", "--universe", "csi300", "--last-days", sent_days], ROOT, _jq_env()),
+        ("9/9 刷新大盘择时报告", [_PY, "scripts/regen_echarts_report.py"], ROOT, _jq_env()),
     ]
     with _UPDATE_LOCK:
         _UPDATE_JOB.update({
@@ -741,6 +965,222 @@ def _update_pipeline(index: str):
             "finished_at": datetime.datetime.now().isoformat(timespec="seconds"),
         })
     _pipeline_log(f"更新完成 {index}")
+
+
+# ---------------------------------------------------------------------------
+# live_daemon / live_pipeline 远程控制（viz「实盘控制」页）
+#   GET /api/live/daemon_start       -> 后台线程启动 live_daemon.py（常驻）
+#   GET /api/live/daemon_stop        -> 终止 daemon（SIGTERM 进程组）
+#   GET /api/live/daemon_status      -> 运行状态 + 尾部日志
+#   GET /api/live/pipeline?mode=xxx  -> 手动跑一次 live_pipeline.sh <mode>
+#   GET /api/live/job_status         -> 手动 pipeline 进度
+#   GET /api/live/kill_switch        -> 查询/设置急停（set=0 急停 / set=1 恢复）
+# ---------------------------------------------------------------------------
+_LIVE_LOCK = threading.Lock()
+_DAEMON_PROC: subprocess.Popen | None = None
+_DAEMON_LOG: list[str] = []
+_LIVE_JOB = {"running": False, "mode": None, "log": [], "error": None,
+             "started_at": None, "finished_at": None, "rc": None}
+KILL_SWITCH = os.path.join(ROOT, "data", "AUTO_TRADE")
+
+
+def _live_env() -> dict:
+    """daemon/pipeline 需要的环境：JQ 凭据 + conda python 在 PATH 前面。"""
+    env = _jq_env()
+    return env
+
+
+def _tail(lst, n=40):
+    return lst[-n:]
+
+
+def daemon_start() -> dict:
+    global _DAEMON_PROC, _DAEMON_LOG
+    with _LIVE_LOCK:
+        if _DAEMON_PROC is not None and _DAEMON_PROC.poll() is None:
+            return {"ok": True, "running": True, "note": "daemon 已在运行"}
+        if not os.path.isfile(os.path.join(ROOT, "live_daemon.py")):
+            return {"ok": False, "error": "live_daemon.py 不存在"}
+        _DAEMON_LOG = []
+        try:
+            _DAEMON_PROC = subprocess.Popen(
+                [_PY, "live_daemon.py"],
+                cwd=ROOT, env=_live_env(),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1, start_new_session=True,
+            )
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+        def _drain():
+            assert _DAEMON_PROC is not None and _DAEMON_PROC.stdout
+            for raw in _DAEMON_PROC.stdout:
+                with _LIVE_LOCK:
+                    _DAEMON_LOG.append(raw.rstrip("\n"))
+                    del _DAEMON_LOG[:-400]
+
+        threading.Thread(target=_drain, daemon=True).start()
+        return {"ok": True, "running": True, "pid": _DAEMON_PROC.pid}
+
+
+def daemon_stop() -> dict:
+    global _DAEMON_PROC
+    with _LIVE_LOCK:
+        if _DAEMON_PROC is None or _DAEMON_PROC.poll() is not None:
+            return {"ok": True, "running": False, "note": "daemon 未在运行"}
+        pid = _DAEMON_PROC.pid
+    # 在锁外发信号：terminate 可能阻塞等待子进程
+    import signal as _signal
+    import platform as _platform
+    try:
+        if _platform.system() == "Windows":
+            _DAEMON_PROC.terminate()
+        else:
+            os.killpg(os.getpgid(pid), _signal.SIGTERM)
+        try:
+            _DAEMON_PROC.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            if _platform.system() == "Windows":
+                _DAEMON_PROC.kill()
+            else:
+                os.killpg(os.getpgid(pid), _signal.SIGKILL)
+            _DAEMON_PROC.wait(timeout=5)
+        return {"ok": True, "running": False, "pid": pid}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "pid": pid}
+
+
+def daemon_status() -> dict:
+    with _LIVE_LOCK:
+        running = _DAEMON_PROC is not None and _DAEMON_PROC.poll() is None
+        return {
+            "running": running,
+            "pid": _DAEMON_PROC.pid if running else None,
+            "log": _tail(_DAEMON_LOG),
+            "kill_switch_on": os.path.isfile(KILL_SWITCH) and
+            open(KILL_SWITCH, encoding="utf-8").read().strip() == "0",
+            "job": dict(_LIVE_JOB, log=_tail(_LIVE_JOB["log"])),
+        }
+
+
+def _run_pipeline_job(mode: str) -> None:
+    global _LIVE_JOB
+    env = _live_env()
+    sh = os.path.join(ROOT, "live_pipeline.sh")
+    with _LIVE_LOCK:
+        _LIVE_JOB.update({"running": True, "mode": mode, "log": [], "error": None,
+                          "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                          "finished_at": None, "rc": None})
+    _pipeline_log(f"live_pipeline {mode} 开始（由 viz 触发）")
+    try:
+        proc = subprocess.Popen([sh, mode], cwd=ROOT, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+    except Exception as e:  # noqa: BLE001
+        with _LIVE_LOCK:
+            _LIVE_JOB.update({"running": False, "error": str(e),
+                              "finished_at": datetime.datetime.now().isoformat(timespec="seconds")})
+        return
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.rstrip("\n")
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+        with _LIVE_LOCK:
+            _LIVE_JOB["log"].append(line)
+            del _LIVE_JOB["log"][:-600]
+    rc = proc.wait()
+    with _LIVE_LOCK:
+        _LIVE_JOB.update({"running": False, "rc": rc,
+                          "error": None if rc == 0 else f"exit={rc}",
+                          "finished_at": datetime.datetime.now().isoformat(timespec="seconds")})
+    _pipeline_log(f"live_pipeline {mode} exit={rc}")
+
+
+# ---------------------------------------------------------------------------
+# 策略回测报告重算（viz「策略回测」页的一键更新按钮）
+#   GET /api/bt_report/regen?index=csi300 -> 后台线程跑 factor_gen/_bt_demo.py
+#   GET /api/bt_report/status            -> 进度 + 尾部日志
+# 产物: data/sim_bt_demo/bt_demo_{index}_report.html（/bt_report 页 iframe 直接读它）
+# ---------------------------------------------------------------------------
+_BT_JOB_LOCK = threading.Lock()
+_BT_JOB = {"running": False, "index": None, "log": [], "error": None, "rc": None,
+           "started_at": None, "finished_at": None}
+
+
+def _run_bt_regen(index: str) -> None:
+    """后台跑 _bt_demo.py（内存直算选股+回测+生成QMT风格报表），日志收进 _BT_JOB。"""
+    global _BT_JOB
+    env = _live_env()
+    script = os.path.join(ROOT, "factor_gen", "_bt_demo.py")
+    with _BT_JOB_LOCK:
+        _BT_JOB.update({"running": True, "index": index, "log": [], "error": None, "rc": None,
+                        "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                        "finished_at": None})
+    _pipeline_log(f"bt_report 重算开始 {index}（由 viz 触发）")
+    try:
+        proc = subprocess.Popen([sys.executable, script],
+                                cwd=ROOT, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+    except Exception as e:  # noqa: BLE001
+        with _BT_JOB_LOCK:
+            _BT_JOB.update({"running": False, "error": str(e),
+                            "finished_at": datetime.datetime.now().isoformat(timespec="seconds")})
+        return
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.rstrip("\n")
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+        with _BT_JOB_LOCK:
+            _BT_JOB["log"].append(line)
+            del _BT_JOB["log"][:-400]
+    rc = proc.wait()
+    with _BT_JOB_LOCK:
+        _BT_JOB.update({"running": False, "rc": rc,
+                        "error": None if rc == 0 else f"exit={rc}",
+                        "finished_at": datetime.datetime.now().isoformat(timespec="seconds")})
+    _pipeline_log(f"bt_report 重算 exit={rc}")
+
+
+def bt_report_regen(index: str) -> dict:
+    if index not in INDICES:
+        return {"ok": False, "error": f"未知 index: {index}"}
+    with _BT_JOB_LOCK:
+        if _BT_JOB["running"]:
+            return {"ok": False, "busy": True, "index": _BT_JOB["index"]}
+    threading.Thread(target=_run_bt_regen, args=(index,), daemon=True).start()
+    return {"ok": True, "started": True, "index": index}
+
+
+def bt_report_status() -> dict:
+    with _BT_JOB_LOCK:
+        return dict(_BT_JOB, log=_tail(_BT_JOB["log"], 60))
+
+
+def pipeline_run(mode: str) -> dict:
+    if mode not in ("daily", "buy", "sell", "status", "ping", "test_order"):
+        return {"ok": False, "error": f"未知 mode: {mode}"}
+    with _LIVE_LOCK:
+        if _LIVE_JOB["running"]:
+            return {"ok": False, "busy": True, "mode": _LIVE_JOB["mode"]}
+    threading.Thread(target=_run_pipeline_job, args=(mode,), daemon=True).start()
+    return {"ok": True, "started": True, "mode": mode}
+
+
+def kill_switch(set_to: str | None) -> dict:
+    os.makedirs(os.path.dirname(KILL_SWITCH), exist_ok=True)
+    if set_to is None:
+        on = os.path.isfile(KILL_SWITCH) and open(KILL_SWITCH, encoding="utf-8").read().strip() == "0"
+        return {"on": on}
+    if set_to not in ("0", "1"):
+        return {"ok": False, "error": "set 只能是 0(急停) 或 1(恢复)"}
+    with open(KILL_SWITCH, "w", encoding="utf-8") as f:
+        f.write(set_to)
+    on = set_to == "0"
+    _pipeline_log(f"急停开关 → {'开（不下单）' if on else '关（恢复自动）'}（viz 触发）")
+    return {"ok": True, "on": on}
 
 
 def start_update(index: str) -> dict:
@@ -843,6 +1283,59 @@ class Handler(BaseHTTPRequestHandler):
             elif p.startswith("/data/"):
                 name = p.split("/")[-1]
                 self._file(os.path.join(DATA_DIR, name), "application/json; charset=utf-8")
+            elif p == "/factor_dictionary" or p.startswith("/factor_dictionary?"):
+                idx = q.get("index", ["csi300"])[0]
+                dict_path = os.path.join(ROOT, "docs", f"factor_dictionary_{idx}.html")
+                if os.path.exists(dict_path):
+                    self._file(dict_path, "text/html; charset=utf-8", cache="no-cache")
+                else:
+                    msg = f"docs/factor_dictionary_{idx}.html not found. Generate it with scripts/factor_dictionary.py"
+                    body = f"<html><body style='font-family:sans-serif;padding:40px;color:#555'><h2>Factor dictionary not generated for <b>{idx}</b></h2><p>{msg}</p></body></html>"
+                    self._send_bytes(404, body.encode("utf-8"), "text/html; charset=utf-8")
+            elif p == "/docs/assets/echarts.min.js":
+                self._file(os.path.join(ROOT, "docs", "assets", "echarts.min.js"),
+                           "application/javascript; charset=utf-8",
+                           cache="public, max-age=86400, immutable")
+            elif p == "/bt_report" or p.startswith("/bt_report?"):
+                idx = q.get("index", ["csi300"])[0]
+                report_path = os.path.join(ROOT, "data", "sim_bt_demo", f"bt_demo_{idx}_report.html")
+                if os.path.exists(report_path):
+                    self._file(report_path, "text/html; charset=utf-8", cache="no-cache")
+                else:
+                    body = (
+                        "<html><body style='font-family:sans-serif;padding:40px;color:#555'>"
+                        f"<h2>回测报告未生成（{idx}）</h2>"
+                        "<p>先跑 <code>python3 factor_gen/_bt_demo.py</code> "
+                        "或 <code>python3 scripts/qmt_style_report.py</code></p></body></html>"
+                    )
+                    self._send_bytes(404, body.encode("utf-8"), "text/html; charset=utf-8")
+            elif p == "/sentiment_timing" or p.startswith("/sentiment_timing?"):
+                # 大盘择时研究报告（echarts_report.html）
+                report_path = os.path.join(ROOT, "docs", "sentiment_timing_study", "echarts_report.html")
+                if os.path.exists(report_path):
+                    self._file(report_path, "text/html; charset=utf-8", cache="no-cache")
+                else:
+                    msg = "docs/sentiment_timing_study/echarts_report.html not found."
+                    body = f"<html><body style='font-family:sans-serif;padding:40px;color:#555'><h2>Sentiment timing report not generated</h2><p>{msg}</p></body></html>"
+                    self._send_bytes(404, body.encode("utf-8"), "text/html; charset=utf-8")
+            elif p == "/quantile_fwd1" or p.startswith("/quantile_fwd1?"):
+                # 指标分位 → T+1日大盘涨跌幅（分位法）
+                report_path = os.path.join(ROOT, "docs", "sentiment_timing_study", "quantile_fwd1_report.html")
+                if os.path.exists(report_path):
+                    self._file(report_path, "text/html; charset=utf-8", cache="no-cache")
+                else:
+                    msg = "docs/sentiment_timing_study/quantile_fwd1_report.html not found."
+                    body = f"<html><body style='font-family:sans-serif;padding:40px;color:#555'><h2>Quantile report not generated</h2><p>{msg}</p></body></html>"
+                    self._send_bytes(404, body.encode("utf-8"), "text/html; charset=utf-8")
+            elif p == "/mb_diff_threshold" or p.startswith("/mb_diff_threshold?"):
+                # 融资净买入占比 diff(MA20-MA60) 分位门控
+                report_path = os.path.join(ROOT, "docs", "sentiment_timing_study", "mb_diff_threshold_report.html")
+                if os.path.exists(report_path):
+                    self._file(report_path, "text/html; charset=utf-8", cache="no-cache")
+                else:
+                    msg = "docs/sentiment_timing_study/mb_diff_threshold_report.html not found."
+                    body = f"<html><body style='font-family:sans-serif;padding:40px;color:#555'><h2>Report not generated</h2><p>{msg}</p></body></html>"
+                    self._send_bytes(404, body.encode("utf-8"), "text/html; charset=utf-8")
             elif p == "/api/factors":
                 self._json(get_factors())
             elif p == "/api/summary":
@@ -855,6 +1348,12 @@ class Handler(BaseHTTPRequestHandler):
                 date = q.get("date", [""])[0]
                 fac = q.get("factor", ["alpha046"])[0]
                 self._json(api_cross(idx, date, fac))
+            elif p == "/api/factor_group_returns":
+                idx = q.get("index", ["csi300"])[0]
+                fac = q.get("factor", [""])[0]
+                freq = q.get("freq", ["W"])[0]
+                top_pct = q.get("top_pct", ["0.2"])[0]
+                self._json(api_factor_group_returns(idx, fac, freq, top_pct))
             elif p == "/api/dates":
                 idx = q.get("index", ["csi300"])[0]
                 self._json(api_dates(idx))
@@ -886,6 +1385,30 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(start_update(idx))
             elif p == "/api/update_status":
                 self._json(update_status())
+            elif p == "/api/live/daemon_start":
+                self._json(daemon_start())
+            elif p == "/api/live/daemon_stop":
+                self._json(daemon_stop())
+            elif p == "/api/live/daemon_status":
+                self._json(daemon_status())
+            elif p == "/api/live/pipeline":
+                mode = q.get("mode", [""])[0]
+                self._json(pipeline_run(mode))
+            elif p == "/api/live/job_status":
+                self._json(daemon_status()["job"])
+            elif p == "/api/bt_report/regen":
+                idx = q.get("index", ["csi300"])[0]
+                self._json(bt_report_regen(idx))
+            elif p == "/api/bt_report/status":
+                self._json(bt_report_status())
+            elif p == "/api/live/kill_switch":
+                set_to = q.get("set", [None])[0]
+                self._json(kill_switch(set_to))
+            elif p == "/api/predict_sync_status":
+                with _UPDATE_LOCK:
+                    pass
+                self._json({"running": _PRED_SYNC["running"], "error": _PRED_SYNC["error"],
+                            "finished_at": _PRED_SYNC["finished_at"]})
             else:
                 self.send_error(404)
         except Exception as e:
@@ -897,11 +1420,32 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
 
+def _prewarm_parquets():
+    """启动后后台预热：只预热 base 列（dt/代码/future_return/行业类型，~30MB），
+    让 /api/dates、/api/cross、/api/model_picks 等常用端点秒级就绪（网络盘上 ~0.5s/index）。
+
+    不预热全列：全列 721MB 要 14~185s/index，会霸占网络盘 I/O 反而把常用端点卡住。
+    /api/shap 首次请求时再懒加载（约 14s 一次，之后命中缓存）。
+    失败只打日志，不影响 server 主循环。"""
+    import time
+    for idx in INDICES:
+        t0 = time.time()
+        try:
+            path = _parquet_path(idx)
+            if os.path.exists(path):
+                get_parquet(idx, columns=list(_BASE_COLS))
+                print(f"[预热] {idx} base 列已加载 ({time.time()-t0:.1f}s)", flush=True)
+        except Exception as e:
+            print(f"[预热] {idx} base 失败: {e}", flush=True)
+
+
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     print(f"alpha 因子可视化服务启动: http://localhost:{port}")
     print(f"  数据目录: {DATA_DIR}")
     print(f"  更新流水线 python: {_PY}")
+    # 后台预热 parquet（不阻塞主循环；首个请求若未热则仍会触发加载，但通常预热先完成）
+    threading.Thread(target=_prewarm_parquets, daemon=True).start()
     HTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 

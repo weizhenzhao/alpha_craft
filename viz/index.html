@@ -80,6 +80,10 @@
   .kpi .lab{font-size:11px;color:var(--txt2);font-weight:600;letter-spacing:.3px}
   .kpi .val{font-size:22px;font-weight:700;margin-top:4px}
   .kpi .tag{font-size:11px;margin-top:2px;font-weight:600}
+  .kpi .kpi-v{font-size:22px;font-weight:700;margin-top:4px}
+  .kpi .kpi-l{font-size:11px;color:var(--txt2);font-weight:600;letter-spacing:.3px}
+  .kpi .kpi-s{font-size:11px;margin-top:2px;font-weight:600;color:var(--txt2)}
+  .kpi.pos .kpi-v{color:var(--up)} .kpi.neg .kpi-v{color:var(--down)}
   .tag.good{color:var(--good)}.tag.bad{color:var(--bad)}.tag.warn{color:var(--warn)}.tag.info{color:var(--info)}
   .tag.pos{color:var(--up)}.tag.neg{color:var(--down)}
   .lifebar{height:22px;border-radius:6px;overflow:hidden;display:flex;border:1px solid var(--border)}
@@ -131,6 +135,12 @@
   .factor-jump-menu .fjm-item{display:block;width:100%;text-align:left;padding:8px 10px;border:none;background:transparent;cursor:pointer;font-size:13px;border-radius:6px;font-family:inherit;color:var(--txt)}
   .factor-jump-menu .fjm-item:hover{background:var(--panel2)}
   th.sortable{cursor:pointer;user-select:none}
+  .pl-btn{margin-left:6px;padding:6px 14px;border-radius:7px;cursor:pointer;background:var(--accent);color:#fff;border:1px solid var(--accent);font-size:13px;font-weight:600;font-family:inherit;transition:.15s;box-shadow:0 2px 6px rgba(37,99,235,.25)}
+  .pl-btn:disabled{background:var(--panel2);color:var(--txt2);border-color:var(--border);cursor:default;box-shadow:none}
+  .bt-ctl-btn{padding:6px 14px;border-radius:7px;cursor:pointer;background:var(--accent);color:#fff;border:1px solid var(--accent);font-size:13px;font-weight:600;font-family:inherit;transition:.15s;box-shadow:0 2px 6px rgba(37,99,235,.25)}
+  .bt-ctl-btn:disabled{background:var(--panel2);color:var(--txt2);border-color:var(--border);cursor:default;box-shadow:none}
+  .bt-ctl-ghost{background:var(--panel);color:var(--accent);box-shadow:none}
+  .logbox{background:#0b1220;color:#d8e0ee;font-size:11px;line-height:1.55;border-radius:8px;padding:10px 12px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0;font-family:ui-monospace,Menlo,Consolas,monospace}
   .modal-sub{color:var(--txt2);font-weight:500;font-size:13px}
 </style>
 </head>
@@ -145,6 +155,11 @@
     <div class="page-btn active" data-page="rolling-cohort">滚动建模筛选</div>
     <div class="page-btn" data-page="lifecycle">因子生命周期</div>
     <div class="page-btn" data-page="cross-section">单日横截面</div>
+    <div class="page-btn" data-page="factor-lab">因子单测</div>
+    <div class="page-btn" data-page="factor-dictionary">因子字典</div>
+    <div class="page-btn" data-page="sentiment-timing">大盘择时</div>
+    <div class="page-btn" data-page="bt-report">策略回测</div>
+    <div class="page-btn" data-page="live-control">实盘控制</div>
   </div>
   <button id="updateBtn" class="update-btn" title="拉取最新行情并重算因子/预测（约10-20分钟）">更新数据</button>
   <span id="updateStatus"></span>
@@ -163,6 +178,28 @@
       <div id="rollingHeat" style="width:100%;overflow:auto"></div>
       <div class="legend">绿深=正且强 / 红深=负且强 / 灰=失效(|IC|&lt;0.02) / 黑框=当次入选</div>
     </div>
+  </section>
+
+  <section class="page" id="pageFactorLab">
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <h2 style="margin:0" id="flTitle">因子单测</h2>
+        <div style="margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <button id="flPrev" class="pl-btn" style="margin-left:0">← 上一个</button>
+          <select id="flFactor" style="min-width:220px"></select>
+          <button id="flNext" class="pl-btn" style="margin-left:0">下一个 →</button>
+          <select id="flFreq"><option value="W" selected>按周</option><option value="D">按天</option></select>
+          <select id="flPct"><option value="0.1">10%</option><option value="0.2" selected>20%</option><option value="0.3">30%</option></select>
+        </div>
+      </div>
+      <div class="note">一次检验一个因子：Top N% 做多 − Bottom N% 做空（纯对冲收益，剥离大盘涨跌）。键盘 ←/→ 可快速切换。<span id="flScopeNote" style="margin-left:8px"></span></div>
+      <div class="note" id="flNote" style="display:none"></div>
+    </div>
+    <div class="card"><div id="flBar" style="width:100%;height:380px"></div></div>
+    <div class="card">
+      <div id="flNav" class="kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px"></div>
+    </div>
+    <div class="card"><div id="flYearlyChart" style="width:100%;height:260px"></div></div>
   </section>
 
   <section class="page" id="pageLifecycle">
@@ -230,6 +267,100 @@
       <div class="note" id="crossSectionNote"></div>
     </div>
   </section>
+
+  <section class="page" id="pageFactorDictionary" style="padding:0">
+    <div class="card" style="padding:0;overflow:hidden">
+      <iframe id="factorDictionaryFrame"
+              src=""
+              style="width:100%;height:calc(100vh - 110px);border:0;display:block"
+              title="因子字典"></iframe>
+    </div>
+  </section>
+
+  <section class="page" id="pageSentimentTiming" style="padding:0">
+    <div class="card" style="padding:0;overflow:hidden">
+      <iframe id="sentimentTimingFrame"
+              src=""
+              style="width:100%;height:calc(100vh - 110px);border:0;display:block"
+              title="大盘择时"></iframe>
+    </div>
+  </section>
+
+  <section class="page" id="pageBtReport" style="padding:0">
+    <div class="card" style="padding:0;overflow:hidden">
+      <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);flex-wrap:wrap">
+        <button id="btRegenBtn" class="bt-ctl-btn" style="margin-left:0">重跑回测</button>
+        <button id="btRefreshBtn" class="bt-ctl-btn bt-ctl-ghost">刷新页面</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--txt2)">
+          <input type="checkbox" id="btAutoRun" style="margin:0">
+          每日 17:10 自动重跑
+        </label>
+        <span id="btRegenStatus" class="pill" style="margin-left:auto">空闲</span>
+      </div>
+      <pre id="btRegenLog" style="display:none;max-height:180px;overflow:auto;margin:0;padding:8px 14px;background:#0b1020;color:#cfe3ff;font-size:12px;line-height:1.5"></pre>
+      <iframe id="btReportFrame"
+              src=""
+              style="width:100%;height:calc(100vh - 170px);border:0;display:block"
+              title="策略回测"></iframe>
+    </div>
+  </section>
+
+  <section class="page" id="pageLiveControl">
+    <div class="card">
+      <h2>实盘守护 live_daemon</h2>
+      <div class="logic-box">
+        daemon 常驻后按交易日时钟自动调度：09:25 先卖后买（下单前 ping QMT）→
+        盘中每 5 分钟止盈巡检 → 15:10 收盘对账 → 17:05 盘后拉数+选股。
+        所有动作当日只执行一次（锁），失败自动重试。
+      </div>
+      <div class="controls">
+        <button id="daemonStartBtn" class="update-btn" style="margin-left:0">启动 daemon</button>
+        <button id="daemonStopBtn" class="update-btn" style="background:var(--warn);border-color:var(--warn)">停止 daemon</button>
+        <span id="daemonState" class="pill">查询中…</span>
+        <span id="daemonPid" class="note"></span>
+      </div>
+      <div class="card" style="box-shadow:none;margin-bottom:0">
+        <h2 style="font-size:13px">daemon 日志（尾部 40 行）</h2>
+        <pre id="daemonLog" class="logbox">（未启动）</pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>手动执行 live_pipeline</h2>
+      <div class="logic-box">
+        daily＝盘后全流程（拉数→因子→滚动训练→选股清单，约 10-20 分钟，需聚宽账号）；
+        buy/sell＝开盘买卖（真实下单到 QMT 模拟账户）；status＝只读对账；
+        ping＝连通性测试；test_order＝挂一张不会成交的限价单并自动撤单（验证下单链路）。
+      </div>
+      <div class="controls">
+        <button class="pl-btn update-btn" data-mode="daily" style="margin-left:0">daily 盘后全流程</button>
+        <button class="pl-btn update-btn" data-mode="open" style="margin-left:0;background:var(--bad);border-color:var(--bad)">open 先卖后买</button>
+        <button class="pl-btn update-btn" data-mode="sell" style="margin-left:0;background:var(--warn);border-color:var(--warn)">sell 卖出巡检</button>
+        <button class="pl-btn update-btn" data-mode="buy" style="margin-left:0;background:var(--bad);border-color:var(--bad)">buy 买入</button>
+        <button class="pl-btn update-btn" data-mode="status" style="margin-left:0">status 对账</button>
+        <button class="pl-btn update-btn" data-mode="ping" style="margin-left:0">ping 连通</button>
+        <button class="pl-btn update-btn" data-mode="test_order" style="margin-left:0">test_order 下单测试</button>
+        <span id="plState" class="pill"></span>
+      </div>
+      <div class="card" style="box-shadow:none;margin-bottom:0">
+        <h2 style="font-size:13px">执行输出（实时）</h2>
+        <pre id="plLog" class="logbox">（未执行）</pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>急停开关</h2>
+      <div class="logic-box">
+        急停开启时 daemon 跳过所有下单动作（daily/巡检照跑但 open/buy 全部拦截），
+        手动 buy/sell 也会被 live_pipeline 内部拒绝。等价于 <code>echo 0 &gt; data/AUTO_TRADE</code>。
+      </div>
+      <div class="controls">
+        <button id="killOnBtn" class="update-btn" style="margin-left:0;background:var(--bad);border-color:var(--bad)">开启急停</button>
+        <button id="killOffBtn" class="update-btn" style="margin-left:0;background:var(--good);border-color:var(--good)">恢复自动</button>
+        <span id="killState" class="pill">查询中…</span>
+      </div>
+    </div>
+  </section>
 </main>
 <div id="stockModal" class="modal-overlay" style="display:none">
   <div class="modal-card">
@@ -245,6 +376,6 @@
     <div id="stockChart"></div>
   </div>
 </div>
-<script type="module" src="/app/main.js?v=41"></script>
+<script type="module" src="/app/main.js?v=54"></script>
 </body>
 </html>
