@@ -1,12 +1,11 @@
 #!/bin/bash
 # alpha_craft orchestrator — crontab entry point.
 #
-#   ./orchestrator.sh realtime   # 工作流 A：盘中实时预测 + 链式分析
-#   ./orchestrator.sh postclose  # 工作流 B：盘后聚宽覆盖 + 链式分析
+#   ./orchestrator.sh            # 盘后聚宽覆盖 + 链式分析（生产日更）
+#   ./orchestrator.sh postclose  # 同上
 #
-# crontab（周一至周五，自动跳过周末）：
-#   50 14 * * 1-5  cd /root/autodl-tmp/alpha_craft && ./tools/orchestrator.sh realtime  >>logs/orchestrator_$(date +\%Y\%m\%d).log 2>&1
-#   0  17 * * 1-5  cd /root/autodl-tmp/alpha_craft && ./tools/orchestrator.sh postclose >>logs/orchestrator_$(date +\%Y\%m\%d).log 2>&1
+# crontab（周一至周五 17:00）:
+#   0  17 * * 1-5  cd /root/autodl-tmp/alpha_craft && ./tools/orchestrator.sh >>logs/orchestrator_$(date +\%Y\%m\%d).log 2>&1
 #
 # 环境变量（建议在 ~/.alpha_craft.env 里 export，cron 里 source 它）：
 #   CURSOR_API_KEY   链式分析必需；缺失则软跳过分析、不阻塞数据流水线
@@ -20,9 +19,9 @@ PY="${ALPHA_CRAFT_PYTHON:-/root/miniconda3/bin/python3}"
 TS="$(date '+%Y-%m-%d %H:%M:%S')"
 LOGDIR="$PROJECT_DIR/logs"; mkdir -p "$LOGDIR"
 
-MODE="${1:-}"
-if [[ "$MODE" != "realtime" && "$MODE" != "postclose" ]]; then
-    echo "[$TS] 用法: $0 {realtime|postclose}" >&2
+MODE="${1:-postclose}"
+if [[ "$MODE" != "postclose" ]]; then
+    echo "[$TS] 生产只跑盘后。用法: $0 [postclose]" >&2
     exit 2
 fi
 
@@ -44,16 +43,8 @@ if ! flock -n 9; then
     exit 0
 fi
 
-echo "[$TS] ========== orchestrator $MODE 开始 =========="
-
-case "$MODE" in
-    realtime)
-        WF="$PY -m tools.cli workflow-realtime"
-        ;;
-    postclose)
-        WF="$PY -m tools.cli workflow-postclose"
-        ;;
-esac
+echo "[$TS] ========== orchestrator postclose 开始 =========="
+WF="$PY -m tools.cli workflow-postclose"
 
 if $WF; then
     echo "[$TS] $MODE 数据流水线成功，触发链式分析..."

@@ -8,6 +8,8 @@ Usage:
     python -m tools.cli cache-update [--dates latest|YYYY-MM-DD] [--no-overwrite]
     python -m tools.cli predict [--top 5] [--out data/predict/predict_linear.csv]
     python -m tools.cli postclose-jq-daily | postclose-index | postclose-fundamentals | postclose-panel
+    python -m tools.cli postclose-sentiment [--last-days 5]
+    python -m tools.cli regen-timing-report
     python -m tools.cli prepare-analysis [--date YYYY-MM-DD]
     python -m tools.cli workflow-realtime   [--date YYYY-MM-DD]
     python -m tools.cli workflow-postclose  [--start S --end E | --last-days N | --today]
@@ -69,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=f"{name} 步骤")
         _add_date_args(sp)
 
+    sp = sub.add_parser("postclose-sentiment", help="沪深300情绪指标（大盘择时）")
+    _add_date_args(sp)
+
+    sp = sub.add_parser("regen-timing-report", help="刷新大盘择时 echarts_report.html")
+
     sp = sub.add_parser("alpha-incremental", help="增量计算 alpha191 因子")
     sp.add_argument("--date", default=None, help="目标日期 YYYY-MM-DD (--target-date)")
     sp.add_argument("--no-overwrite", action="store_true")
@@ -94,7 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--date", default=None)
     sp.add_argument("--refresh-token", default=None)
 
-    sp = sub.add_parser("workflow-postclose", help="工作流 B：盘后聚宽覆盖 7 步")
+    sp = sub.add_parser("workflow-postclose", help="工作流 B：盘后聚宽覆盖 9 步（含大盘择时）")
     _add_date_args(sp)
 
     sp = sub.add_parser("workflow-analyze", help="工作流 C：准备分析数据")
@@ -127,6 +134,10 @@ def main(argv=None) -> int:
         r = S.postclose_index(**_date_or_range(args)); _print(r.as_dict()); return 0 if r.ok else 1
     if args.cmd == "postclose-panel":
         r = S.postclose_panel(**_date_or_range(args)); _print(r.as_dict()); return 0 if r.ok else 1
+    if args.cmd == "postclose-sentiment":
+        r = S.postclose_sentiment(**_date_or_range(args)); _print(r.as_dict()); return 0 if r.ok else 1
+    if args.cmd == "regen-timing-report":
+        r = S.regen_timing_report(); _print(r.as_dict()); return 0 if r.ok else 1
 
     if args.cmd == "alpha-incremental":
         r = S.alpha_incremental(target_date=args.date, overwrite=not no_ov, workers=args.workers)

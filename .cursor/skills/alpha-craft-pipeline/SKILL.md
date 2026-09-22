@@ -3,9 +3,10 @@ name: alpha-craft-pipeline
 description: >-
   alpha_craft 量化选股流水线的编排与末日预测分析。调用 alpha-craft MCP server 的
   realtime_quotes / alpha_incremental / cache_update / predict / prepare_analysis 等
-  tool 执行盘中实时预测、盘后聚宽覆盖、以及分析 data/predict/predict_linear.csv 最后一天的选股。
-  当用户提到"分析今天/末日的预测""跑盘中实时""盘后覆盖补数据""alpha_craft 流水线"
-  "选股分析""超跌反弹"或想重跑某天因子时使用本 skill。
+  tool 执行盘后聚宽覆盖、以及分析 data/predict/predict_linear.csv 最后一天的选股。
+  生产只跑盘后（17:00），不跑盘中。当用户提到"分析今天/末日的预测""盘后覆盖补数据"
+  "alpha_craft 流水线""选股分析""超跌反弹"或想重跑某天因子时使用本 skill。
+  仅当用户明确要求「盘中实时」时才调用 workflow_realtime。
 ---
 
 # alpha_craft 流水线编排与选股分析
@@ -18,7 +19,9 @@ description: >-
 
 ## 三个工作流
 
-### 工作流 A — 盘中实时预测（每个交易日 14:50 由 crontab 触发）
+**生产只跑盘后，不跑盘中。** crontab / 日更只调度工作流 B。用户没有明确说「盘中实时」时，不要调用 `workflow_realtime`。
+
+### 工作流 A — 盘中实时预测（默认不跑，仅用户明确要求时）
 
 一键调用：
 ```
@@ -32,15 +35,16 @@ workflow_realtime(date=None)
 5. `cache_update(overwrite=True)` — 更新 factor_values.parquet
 6. `predict()` — 写 data/predict/predict_linear.csv
 
-### 工作流 B — 盘后聚宽覆盖（每个交易日 17:00 由 crontab 触发）
+### 工作流 B — 盘后聚宽覆盖（每个交易日 17:00 由 crontab 触发；生产日更）
 
 一键调用：
 ```
 workflow_postclose(start?, end?, last_days?)   # 不传 = 当天
 ```
 分步：`postclose_jq_daily` → `postclose_index` → `postclose_fundamentals` →
-`postclose_panel` → `alpha_incremental` → `cache_update` → `predict`。
-聚宽数据覆盖盘中同花顺快照后重算因子并重预测，得到当日最终版。
+`postclose_panel` → `alpha_incremental` → `cache_update` → `predict` →
+`postclose_sentiment` → `regen_timing_report`。
+聚宽数据覆盖盘中同花顺快照后重算因子并重预测，并刷新 viz「大盘择时」页（固定 csi300）。
 
 ### 工作流 C — 分析 data/predict/predict_linear.csv 最后一天的选股
 

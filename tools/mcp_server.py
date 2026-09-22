@@ -50,7 +50,7 @@ def merge_panel(last_days: int | None = 1, start: str | None = None, end: str | 
 
 
 @mcp.tool()
-def alpha_incremental(target_date: str | None = None, overwrite: bool = True, workers: int = 4) -> dict:
+def alpha_incremental(target_date: str | None = None, overwrite: bool = True, workers: int = 6) -> dict:
     """增量计算 alpha191 因子（run_alphas191_incremental.py）。125 个因子 + alpha205。
 
     target_date 指定时只算那一天；overwrite=True 覆盖同日已有因子行（盘中同日行情变化时用）。
@@ -59,7 +59,7 @@ def alpha_incremental(target_date: str | None = None, overwrite: bool = True, wo
 
 
 @mcp.tool()
-def cache_update(dates: str = "latest", overwrite: bool = True, workers: int = 4) -> dict:
+def cache_update(dates: str = "latest", overwrite: bool = True, workers: int = 6) -> dict:
     """增量更新 factor_cache/factor_values.parquet（factor_cache_update.py）。
 
     dates='latest' 或 'YYYY-MM-DD,YYYY-MM-DD'。
@@ -110,6 +110,22 @@ def postclose_panel(last_days: int | None = None, start: str | None = None,
     return S.postclose_panel(last_days=last_days, start=start, end=end, today=today).as_dict()
 
 
+@mcp.tool()
+def postclose_sentiment(last_days: int | None = None, start: str | None = None,
+                        end: str | None = None, today: bool = False) -> dict:
+    """盘后拉沪深300情绪指标（jq_sentiment_daily.py）→ csi300_sentiment_daily.csv。
+
+    大盘择时页只用 csi300。未指定区间时回看 5 个交易日（融资融券常滞后 1 日）。
+    """
+    return S.postclose_sentiment(last_days=last_days, start=start, end=end, today=today).as_dict()
+
+
+@mcp.tool()
+def regen_timing_report() -> dict:
+    """把最新情绪+指数嵌入 docs/sentiment_timing_study/echarts_report.html（viz 大盘择时页）。"""
+    return S.regen_timing_report().as_dict()
+
+
 # --- Analysis data prep -----------------------------------------------------
 
 
@@ -128,7 +144,7 @@ def prepare_analysis(date: str | None = None) -> dict:
 
 @mcp.tool()
 def workflow_realtime(date: str | None = None, refresh_token: str | None = None) -> dict:
-    """工作流 A（盘中实时，6 步）：realtime_quotes → jq_fundamentals → merge_panel →
+    """工作流 A（盘中实时，6 步，生产不调度）：realtime_quotes → jq_fundamentals → merge_panel →
     alpha_incremental → cache_update → predict。任一步失败则中止并返回已完成步骤结果。"""
     return S.workflow_realtime(date=date or None, refresh_token=refresh_token or None)
 
@@ -136,9 +152,10 @@ def workflow_realtime(date: str | None = None, refresh_token: str | None = None)
 @mcp.tool()
 def workflow_postclose(start: str | None = None, end: str | None = None,
                        last_days: int | None = None) -> dict:
-    """工作流 B（盘后聚宽覆盖，7 步）：postclose_jq_daily → postclose_index →
-    postclose_fundamentals → postclose_panel → alpha_incremental → cache_update → predict。
-    默认覆盖当天；补跑用 start/end 或 last_days。"""
+    """工作流 B（盘后聚宽覆盖，9 步）：postclose_jq_daily → postclose_index →
+    postclose_fundamentals → postclose_panel → alpha_incremental → cache_update →
+    predict → postclose_sentiment → regen_timing_report。
+    默认覆盖当天；补跑用 start/end 或 last_days。情绪/择时固定 csi300。"""
     return S.workflow_postclose(start=start or None, end=end or None, last_days=last_days)
 
 

@@ -31,12 +31,12 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYTHON = os.environ.get("ALPHA_CRAFT_PYTHON", "/root/miniconda3/bin/python3")
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 
-# 125 alpha191 factors + alpha205, identical to the list in daily_pipeline.sh /
-# realtime_alpha_predict_pipeline.sh. Centralized here so every caller agrees.
+# 125 alpha191 + alpha001 + alpha205。日更实际以缓存列为准（--alpha-from-cache）。
+# Centralized here so every caller agrees.
 ALPHA_LIST = (
     "alpha192,alpha114,alpha140,alpha046,alpha163,alpha171,alpha184,alpha041,alpha048,"
     "alpha026,alpha121,alpha168,alpha196,alpha111,alpha012,alpha008,alpha099,alpha025,"
-    "alpha042,alpha166,alpha142,alpha120,alpha037,alpha054,alpha061,alpha185,alpha098,"
+    "alpha042,alpha166,alpha142,alpha120,alpha037,alpha001,alpha054,alpha061,alpha185,alpha098,"
     "alpha002,alpha156,alpha004,alpha062,alpha006,alpha183,alpha035,alpha072,alpha038,"
     "alpha108,alpha086,alpha039,alpha033,alpha007,alpha170,alpha165,alpha005,alpha032,"
     "alpha164,alpha016,alpha091,alpha015,alpha064,alpha144,alpha087,alpha136,alpha113,"
@@ -153,6 +153,8 @@ def _run(step: str, cmd: list, cwd: str, env: dict | None = None, timeout: int =
             env=env or _base_env(),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         out = (proc.stdout or "") + (proc.stderr or "")
@@ -211,8 +213,11 @@ def merge_panel(last_days=None, start=None, end=None, today=False, overwrite=Tru
     return _run("merge_panel", cmd, BASE_DIR)
 
 
-def alpha_incremental(target_date: Optional[str] = None, overwrite=True, workers=4) -> StepResult:
-    cmd = [PYTHON, "run_alphas191_incremental.py", "--workers", str(workers), "--alpha", ALPHA_LIST]
+def alpha_incremental(target_date: Optional[str] = None, overwrite=True, workers=6) -> StepResult:
+    cmd = [PYTHON, "run_alphas191_incremental.py", "--workers", str(workers), "--alpha-from-cache"]
+    u = os.environ.get("ALPHA_UNIVERSE")
+    if u:
+        cmd += ["--universe", u]
     if target_date:
         cmd += ["--target-date", target_date]
     if overwrite:
@@ -220,7 +225,7 @@ def alpha_incremental(target_date: Optional[str] = None, overwrite=True, workers
     return _run("alpha_incremental", cmd, os.path.join(BASE_DIR, "factor_gen"))
 
 
-def cache_update(dates="latest", overwrite=True, workers=4) -> StepResult:
+def cache_update(dates="latest", overwrite=True, workers=6) -> StepResult:
     cmd = [PYTHON, "factor_cache_update.py", "--dates", dates, "--workers", str(workers)]
     if overwrite:
         cmd.append("--overwrite")
@@ -271,6 +276,26 @@ def postclose_panel(last_days=None, start=None, end=None, today=False) -> StepRe
     cmd = [PYTHON, "data_daily/jq_stock_daily.py", "--source", "jq-daily", "--append"]
     cmd += _date_args(last_days, start, end, today)
     return _run("postclose_panel", cmd, BASE_DIR)
+
+
+def postclose_sentiment(last_days=None, start=None, end=None, today=False, universe="csi300") -> StepResult:
+    """沪深300 情绪指标（融资融券/涨停占比/成交额等）→ sentiment_daily.csv。
+
+    大盘择时页只用 csi300。融资融券常滞后 1 日，未指定区间时回看 JQ_LAST_DAYS（默认 5）
+    个交易日，把前几日空着的融资列补上。
+    """
+    if start is None and end is None and last_days is None:
+        last_days = int(os.environ.get("JQ_LAST_DAYS", "5") or 5)
+        today = False
+    cmd = [PYTHON, "data_daily/jq_sentiment_daily.py", "--universe", universe]
+    cmd += _date_args(last_days, start, end, today)
+    return _run("postclose_sentiment", cmd, BASE_DIR, env=_jq_env())
+
+
+def regen_timing_report() -> StepResult:
+    """把最新情绪+指数嵌入 docs/sentiment_timing_study/echarts_report.html（大盘择时页）。"""
+    cmd = [PYTHON, "scripts/regen_echarts_report.py"]
+    return _run("regen_timing_report", cmd, BASE_DIR)
 
 
 # ---------------------------------------------------------------------------
@@ -419,11 +444,14 @@ def workflow_realtime(date: Optional[str] = None, refresh_token: Optional[str] =
 
 def workflow_postclose(start: Optional[str] = None, end: Optional[str] = None,
                        last_days: Optional[int] = None) -> dict:
-    """盘后聚宽覆盖：jq_daily → index → fundamentals → panel → alpha → cache → predict.
+    """盘后聚宽覆盖：jq_daily → index → fundamentals → panel → alpha → cache →
+    predict → 情绪指标 → 大盘择时报告。
 
     默认覆盖当天；补跑用 start/end 或 last_days。
+    情绪/择时固定 csi300（页面不跟选股池走）；未指定区间时情绪回看 5 日以补融资滞后。
     """
     use_today = not (start or end or last_days)
+    sent_last_days = last_days if last_days is not None else (int(os.environ.get("JQ_LAST_DAYS", "5") or 5) if use_today else None)
     return _run_workflow("workflow_postclose", [
         lambda: postclose_jq_daily(start=start, end=end, last_days=last_days, today=use_today),
         lambda: postclose_index(start=start, end=end, last_days=last_days, today=use_today),
@@ -432,6 +460,8 @@ def workflow_postclose(start: Optional[str] = None, end: Optional[str] = None,
         lambda: alpha_incremental(overwrite=True),
         lambda: cache_update(overwrite=True),
         lambda: predict(),
+        lambda: postclose_sentiment(start=start, end=end, last_days=sent_last_days, today=False),
+        lambda: regen_timing_report(),
     ])
 
 

@@ -1,14 +1,13 @@
 # alpha_craft tools — 流水线工具化与自动化
 
-把 `realtime_alpha_predict_pipeline.sh` / `postclose_pipeline.sh` / `daily_pipeline.sh` 里的命令
-封装成**可复用的工具层**，用 OS crontab 调度数据流水线，用 Cursor SDK 链式触发 LLM 分析。
+把 `daily_pipeline.sh` 里的盘后步骤封装成**可复用的工具层**，用 OS crontab 调度，用 Cursor SDK 链式触发 LLM 分析。
 
 ## 架构
 
 ```
                     ┌──────────────────────────────────────────────┐
                     │  tools/steps.py   单步函数（唯一真相源）       │
-                    │  10 个 step + 3 个 workflow + prepare_analysis │
+                    │  step + 3 个 workflow + prepare_analysis       │
                     └───────────────┬──────────────┬───────────────┘
                               ┌─────┴─────┐  ┌─────┴──────┐
                 ┌─────────────┴──┐   ┌────┴────────┐  │
@@ -32,11 +31,11 @@
 
 | 文件 | 作用 |
 |---|---|
-| `tools/steps.py` | 10 个单步函数 + 3 个 workflow 编排 + `prepare_analysis`。唯一真相源 |
+| `tools/steps.py` | 单步函数 + 3 个 workflow 编排 + `prepare_analysis`。唯一真相源 |
 | `tools/cli.py` | 命令行分发器，每个 step/workflow 一个子命令，JSON 输出。crontab 用 |
-| `tools/mcp_server.py` | MCP server（stdio），把 steps 暴露成 14 个 tool。agent 用 |
+| `tools/mcp_server.py` | MCP server（stdio），把 steps 暴露成 tool。agent 用 |
 | `tools/trigger_analysis.py` | 用 `cursor_sdk` 启 local agent 跑工作流 C（5 条规则分析） |
-| `tools/orchestrator.sh` | crontab 入口：跑 workflow A/B → 成功后链式触发分析 |
+| `tools/orchestrator.sh` | crontab 入口：跑 workflow-postclose → 成功后链式触发分析 |
 | `.cursor/mcp.json` | 注册 alpha-craft MCP server |
 | `.cursor/skills/alpha-craft-pipeline/SKILL.md` | skill：三个 workflow 编排 + 逐字嵌 5 条分析规则 |
 | `.cursor/skills/alpha-craft-pipeline/reference.md` | 每个 tool 的参数/返回/常见错误 |
@@ -45,9 +44,9 @@
 
 | 工作流 | 触发 | 步骤 | 一键调用 |
 |---|---|---|---|
-| A 盘中实时 | 周一至五 14:50 | realtime_quotes → jq_fundamentals → merge_panel → alpha_incremental → cache_update → predict | `cli.py workflow-realtime` / MCP `workflow_realtime` |
-| B 盘后聚宽覆盖 | 周一至五 17:00 | postclose_jq_daily → index → fundamentals → panel → alpha_incremental → cache_update → predict | `cli.py workflow-postclose` / MCP `workflow_postclose` |
-| C 末日分析 | A/B 成功后链式 | prepare_analysis → agent 按 5 条规则分析 → data/analysis_YYYYMMDD.md | `trigger_analysis.py` / MCP `prepare_analysis` |
+| B 盘后聚宽覆盖 | **生产日更**：周一至五 17:00 | postclose_jq_daily → index → fundamentals → panel → alpha_incremental → cache_update → predict → postclose_sentiment → regen_timing_report | `cli.py workflow-postclose` / MCP `workflow_postclose` |
+| C 末日分析 | B 成功后链式 | prepare_analysis → agent 按 5 条规则分析 → data/analysis_YYYYMMDD.md | `trigger_analysis.py` / MCP `prepare_analysis` |
+| A 盘中实时 | **默认不跑**，仅手动 | realtime_quotes → jq_fundamentals → merge_panel → alpha_incremental → cache_update → predict | `cli.py workflow-realtime` / MCP `workflow_realtime` |
 
 ## 安装 crontab
 
@@ -66,8 +65,7 @@
    ```bash
    crontab -l 2>/dev/null > /tmp/cron_bak
    cat >> /tmp/cron_bak <<'EOF'
-   50 14 * * 1-5 cd /root/autodl-tmp/alpha_craft && ./tools/orchestrator.sh realtime  >>logs/orchestrator_$(date +\%Y\%m\%d).log 2>&1
-   0  17 * * 1-5 cd /root/autodl-tmp/alpha_craft && ./tools/orchestrator.sh postclose >>logs/orchestrator_$(date +\%Y\%m\%d).log 2>&1
+   0  17 * * 1-5 cd /root/autodl-tmp/alpha_craft && ./tools/orchestrator.sh >>logs/orchestrator_$(date +\%Y\%m\%d).log 2>&1
    EOF
    crontab /tmp/cron_bak
    crontab -l   # 确认
@@ -86,8 +84,8 @@
 ### 命令行（crontab 同款）
 ```bash
 cd /root/autodl-tmp/alpha_craft
-python -m tools.cli workflow-realtime                    # 跑盘中实时
-python -m tools.cli workflow-postclose                   # 跑盘后覆盖（当天）
+python -m tools.cli workflow-postclose                   # 跑盘后覆盖（当天，生产日更）
+python -m tools.cli workflow-realtime                    # 盘中实时（默认不调度）
 python -m tools.cli workflow-postclose --start 2026-07-09 --end 2026-07-10  # 补跑区间
 python -m tools.cli alpha-incremental --date 2026-07-10  # 单步补算某天 alpha
 python -m tools.cli cache-update --dates 2026-07-10      # 单步更新某天 cache
