@@ -1183,6 +1183,183 @@ def kill_switch(set_to: str | None) -> dict:
     return {"ok": True, "on": on}
 
 
+# ---------------------------------------------------------------------------
+# 市场雷达（JQ 扩展数据集）刷新（viz「市场雷达」页）
+#   GET /api/jq_extra/refresh -> 后台线程跑 fetch_jq_extra.py 增量 + build_jq_extra_dashboard.py
+#   GET /api/jq_extra/status  -> 进度 + 尾部日志
+# 产物: data/jq_extra/jq_extra_dashboard.html（/jq_extra 页 iframe 直接读它）
+# ---------------------------------------------------------------------------
+_JQX_LOCK = threading.Lock()
+_JQX_JOB = {"running": False, "log": [], "error": None, "rc": None,
+            "started_at": None, "finished_at": None}
+
+
+def _run_jqx_refresh() -> None:
+    """后台跑 jq 扩展数据集增量抓取 + 重建市场雷达页面，日志收进 _JQX_JOB。"""
+    global _JQX_JOB
+    env = _live_env()
+    fetch = os.path.join(ROOT, "scripts", "fetch_jq_extra.py")
+    ingest = os.path.join(ROOT, "scripts", "ingest_ths_concept.py")
+    build = os.path.join(ROOT, "scripts", "build_jq_extra_dashboard.py")
+    # 1) 同花顺概念导出消化(若有新导出; 无更新秒级跳过);
+    # 2) 增量抓取(daily+weekly 全组, 各数据集自带断点续传; 概念已停抓, 成分走 THS 导出);
+    # 3) 重建报表
+    cmds = [
+        ["同花顺概念导入", [_PY, ingest]],
+        ["抓取增量", [_PY, fetch, "--datasets", "billboard,mt_total,hk_top10,hk_quota,ah_comp,exchange_trade,link_rate,const_change,concept_perf"]],
+        ["重建报表", [_PY, build]],
+    ]
+    with _JQX_LOCK:
+        _JQX_JOB.update({"running": True, "log": [], "error": None, "rc": None,
+                         "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                         "finished_at": None})
+    _pipeline_log("市场雷达刷新开始（由 viz 触发）")
+    rc = 0
+    try:
+        for name, cmd in cmds:
+            with _JQX_LOCK:
+                _JQX_JOB["log"].append(f"===== {name} =====")
+            try:
+                proc = subprocess.Popen(cmd, cwd=ROOT, env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, bufsize=1)
+            except Exception as e:  # noqa: BLE001
+                with _JQX_LOCK:
+                    _JQX_JOB.update({"running": False, "error": str(e),
+                                     "finished_at": datetime.datetime.now().isoformat(timespec="seconds")})
+                return
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                line = raw.rstrip("\n")
+                sys.stderr.write(line + "\n")
+                sys.stderr.flush()
+                with _JQX_LOCK:
+                    _JQX_JOB["log"].append(line)
+                    del _JQX_JOB["log"][:-600]
+            rc = proc.wait() or rc
+    finally:
+        with _JQX_LOCK:
+            _JQX_JOB.update({"running": False, "rc": rc,
+                             "error": None if rc == 0 else f"exit={rc}",
+                             "finished_at": datetime.datetime.now().isoformat(timespec="seconds")})
+    _pipeline_log(f"市场雷达刷新 exit={rc}")
+
+
+def jq_extra_refresh() -> dict:
+    with _JQX_LOCK:
+        if _JQX_JOB["running"]:
+            return {"ok": False, "busy": True}
+    threading.Thread(target=_run_jqx_refresh, daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+def jq_extra_status() -> dict:
+    with _JQX_LOCK:
+        return dict(_JQX_JOB, log=_tail(_JQX_JOB["log"], 60))
+
+
+_CONCEPT_MEMBERS_CACHE: dict = {"path": None, "mtime": None, "df": None}
+_CONCEPT_PX_CACHE: dict = {"mtime": None, "pct": None, "dates": None, "paused": None,
+                           "names": None, "ready": False}
+
+
+def _concept_px_cache() -> dict:
+    """market_concept_stock_daily.csv → 预透视涨跌矩阵缓存(按 mtime 失效)。
+
+    首次调用 ~1.5s 读入并透视(536日 x 5267股), 之后任意 date/code 查询 <1ms,
+    避免每次点击弹窗都全量重读 91MB csv。"""
+    c = _CONCEPT_PX_CACHE
+    px_p = os.path.join(ROOT, "data", "jq_extra", "market_concept_stock_daily.csv")
+    mt = os.path.getmtime(px_p)
+    if c["ready"] and c["mtime"] == mt:
+        return c
+    import pandas as pd
+    df = pd.read_csv(px_p, encoding="utf-8-sig",
+                     usecols=["date", "jq_code", "close", "paused"],
+                     dtype={"date": "string", "jq_code": "string"},
+                     parse_dates=["date"])
+    close = df.pivot(index="date", columns="jq_code", values="close")
+    pct = (close / close.shift(1) - 1) * 100          # 全表向量化算日涨跌%
+    c.update(mtime=mt,
+             pct=pct.round(2),
+             dates=close.index,
+             paused=df.drop_duplicates(["date", "jq_code"]).set_index(["date", "jq_code"])["paused"],
+             names=None, ready=True)
+    return c
+
+
+def _concept_names() -> dict:
+    """6位代码 → 股票简称 (stock_main_business.csv 键带 .SZ/.SH 后缀, 统一转出)。"""
+    c = _CONCEPT_PX_CACHE
+    if c["names"] is not None:
+        return c["names"]
+    name_map = {}
+    names_p = os.path.join(ROOT, "data", "stock_main_business.csv")
+    if os.path.exists(names_p):
+        nm = pd.read_csv(names_p, usecols=["代码", "股票简称"], encoding="utf-8-sig",
+                         dtype=str).drop_duplicates("代码")
+        name_map = {str(k)[:6]: v for k, v in zip(nm["代码"], nm["股票简称"])}
+    c["names"] = name_map
+    return name_map
+
+
+def concept_members_on_date(code: str, date: str, src: str = "") -> dict:
+    """市场雷达热力图下钻: 某概念在某交易日的成分股涨跌排行。
+
+    成分默认 data/ths_concept/concept_members_latest.csv(同花顺最新周快照, 慢变);
+    src="jq" → 用聚宽旧成分表 concept_members_latest.csv(存档热力图下钻)。
+    涨跌走预透视缓存(market_concept_stock_daily.csv, 聚宽全A: 北交所无行情自动沉底)。
+    date 为空 = 最新交易日。"""
+    import pandas as pd
+    if src == "jq":
+        mem_p = os.path.join(ROOT, "data", "jq_extra", "concept_members_latest.csv")
+        if not os.path.exists(mem_p):
+            return {"ok": False, "error": "聚宽概念成分存档不存在"}
+    else:
+        mem_p = os.path.join(ROOT, "data", "ths_concept", "concept_members_latest.csv")
+        if not os.path.exists(mem_p):
+            return {"ok": False, "error": "概念成分数据未生成（先跑 scripts/ingest_ths_concept.py）"}
+    # 成分表缓存(慢变, 按 path+mtime 失效: THS/聚宽两张成分表各自缓存切换)
+    mt = os.path.getmtime(mem_p)
+    if (_CONCEPT_MEMBERS_CACHE["df"] is None or _CONCEPT_MEMBERS_CACHE["path"] != mem_p
+            or _CONCEPT_MEMBERS_CACHE["mtime"] != mt):
+        df = pd.read_csv(mem_p, encoding="utf-8-sig", usecols=["concept_code", "jq_code"],
+                         dtype=str).drop_duplicates(["concept_code", "jq_code"])
+        _CONCEPT_MEMBERS_CACHE.update(path=mem_p, mtime=mt, df=df)
+    mem = _CONCEPT_MEMBERS_CACHE["df"]
+    members = mem[mem["concept_code"] == code]["jq_code"].tolist()
+    if not members:
+        return {"ok": False, "error": f"概念 {code} 无成分"}
+
+    px = _concept_px_cache()
+    pct = px["pct"]
+    day = pd.Timestamp(date) if date else px["dates"][-1]
+    day = day.normalize()
+    if day not in px["dates"]:
+        # 概念指数日历与个股行情日历可能差 1~2 天(THS 导出先于聚宽回补),
+        # 回退到 ≤ 所选日期的最近交易日, 与"看最近可得快照"意图一致
+        earlier = px["dates"][px["dates"] <= day]
+        if len(earlier) == 0:
+            return {"ok": False, "error": f"{day.date()} 无行情数据"}
+        day = earlier[-1]
+    names = _concept_names()
+    day_pct = pct.loc[day]
+    day_idx = pct.index.get_loc(day)
+    prev_paused = px["paused"].xs(px["dates"][day_idx - 1]) if day_idx > 0 else None
+    rows = []
+    for jq in members:
+        disp = jq[:6]
+        v = day_pct.get(jq)
+        was_paused = bool(prev_paused is not None and prev_paused.get(jq, 1) == 1)
+        rows.append([disp, names.get(disp, disp),
+                     None if pd.isna(v) or was_paused else float(v)])
+    rows.sort(key=lambda r: (r[2] is None, -(r[2] or 0)))   # 停牌/无行情沉底
+    up = sum(1 for r in rows if r[2] is not None and r[2] > 0)
+    return {"ok": True, "date": str(day.date()), "code": code,
+            "n_members": len(members), "n_traded": sum(1 for r in rows if r[2] is not None),
+            "up": up, "rows": rows}
+
+
 def start_update(index: str) -> dict:
     with _UPDATE_LOCK:
         if _UPDATE_JOB["running"]:
@@ -1401,6 +1578,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(bt_report_regen(idx))
             elif p == "/api/bt_report/status":
                 self._json(bt_report_status())
+            elif p == "/api/jq_extra/refresh":
+                self._json(jq_extra_refresh())
+            elif p == "/api/jq_extra/status":
+                self._json(jq_extra_status())
+            elif p == "/api/jq_extra/concept_members":
+                # 市场雷达热力图下钻: ?code=SCxxxx&date=YYYY-MM-DD(缺省=最新交易日)
+                # src=jq → 聚宽旧成分表(存档热力图下钻), 缺省 = 同花顺成分
+                self._json(concept_members_on_date(q.get("code", [""])[0],
+                                                   q.get("date", [""])[0],
+                                                   q.get("src", [""])[0]))
             elif p == "/api/live/kill_switch":
                 set_to = q.get("set", [None])[0]
                 self._json(kill_switch(set_to))

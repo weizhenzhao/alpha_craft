@@ -498,6 +498,122 @@ def build_concept(name_map: dict | None = None) -> dict:
     return out
 
 
+def build_concept_jq() -> dict:
+    """旧聚宽概念热力图（SC 码等权口径存档版, 2026-11 起成分停抓）。
+
+    复用停抓前的存量文件: concept_list.csv(401 板块) + concept_members_latest.csv
+    + market_concept_stock_daily.csv(聚宽全A收盘, 与 SC 下钻共用)。等权日涨跌 =
+    成分股 pct_change 均值 —— 与旧版热力图口径完全一致; 涨/跌家数与 r1/r5/r20 均
+    等权口径。下钻弹窗仍走 /api/jq_extra/concept_members(THS 成分, 概念重叠时口径一致)。"""
+    lst = read_csv("concept_list.csv", usecols=["concept_code", "name", "start_date"], dtype=str)
+    mem_p = f_csv("concept_members_latest.csv")
+    px_p = f_csv("market_concept_stock_daily.csv")
+    if lst.empty or not (os.path.exists(mem_p) and os.path.exists(px_p)):
+        return {"ok": False, "perf_ok": False}
+    lst = lst.set_index("concept_code")
+
+    # 成分沿用停抓前快照(旧口径 401 板块 vs THS 现行 388, 仅叠加层展示不参与下钻口径)
+    mem = pd.read_csv(mem_p, encoding="utf-8-sig", usecols=["concept_code", "jq_code"], dtype=str)
+    mem = mem[mem["concept_code"].isin(lst.index)].copy()
+    cnt = mem.groupby("concept_code").size()
+    lst["members"] = cnt
+    # 与现行清洗规则对齐(成分<10 的噪音板 + 过气事件板), 保持两张热力图行集合可比
+    nm = lst["name"].astype(str)
+    drop_mask = nm.isin(STALE_CONCEPTS) | nm.str.contains(STALE_NAME_PATTERN, regex=False) \
+        | (lst["members"] < MIN_CONCEPT_MEMBERS)
+    lst = lst[~drop_mask]
+    mem = mem[mem["concept_code"].isin(lst.index)]
+    if lst.empty:
+        return {"ok": True, "perf_ok": False}
+
+    # 全A 收盘 → 逐股日涨跌幅 (paused 剔除, 组内首日 NaN)
+    px = pd.read_csv(px_p, engine="pyarrow",
+                     usecols=["date", "jq_code", "close", "paused"],
+                     dtype={"date": "string", "jq_code": "string"})
+    px["close"] = pd.to_numeric(px["close"], errors="coerce")
+    px["paused"] = pd.to_numeric(px["paused"], errors="coerce").fillna(0).astype(int)
+    px = px[(px["paused"] == 0) & px["close"].notna()]
+    px["r"] = px.groupby("jq_code")["close"].pct_change() * 100.0
+    px = px.dropna(subset=["r"])
+
+    dates = sorted(px["date"].unique())
+    last_day = dates[-1]
+    # ---- 等权矩阵: R[股票, 日期] = 日涨跌幅% → 每概念逐日 nanmean (直接 merge 会膨胀到 ~34M 行) ----
+    codes = {c: i for i, c in enumerate(px["jq_code"].unique())}
+    R = np.full((len(codes), len(dates)), np.nan)
+    R[px["jq_code"].map(codes).to_numpy(),
+      pd.Index(dates).get_indexer(px["date"])] = px["r"].to_numpy()
+
+    concepts = list(lst.index)
+    mem_groups = mem.groupby("concept_code")["jq_code"].apply(
+        lambda s: [codes[c] for c in s if c in codes])
+    mean_mat = np.full((len(concepts), len(dates)), np.nan)
+    up_n = pd.Series(0, index=concepts, dtype=int)
+    dn_n = pd.Series(0, index=concepts, dtype=int)
+    s_last = R[:, -1]   # 最新日逐股涨跌 (涨/跌家数用)
+    for k, code in enumerate(concepts):
+        idxs = mem_groups.get(code, [])
+        if idxs:
+            sub = R[idxs]
+            n = (~np.isnan(sub)).sum(axis=0)
+            mean_mat[k] = np.where(n > 0, np.nansum(sub, axis=0) / np.maximum(n, 1), np.nan)
+        sl = s_last[idxs]
+        sl = sl[~np.isnan(sl)]
+        up_n[code] = int((sl > 0).sum())
+        dn_n[code] = int((sl < 0).sum())
+
+    # 等权口径 r1/r5/r20 (对每日等权均值直接可加, 与旧版热力图一致)
+    r1 = pd.Series(mean_mat[:, -1], index=concepts)
+    r5 = pd.Series(np.nansum(mean_mat[:, -5:], axis=1), index=concepts)
+    r20 = pd.Series(np.nansum(mean_mat[:, -20:], axis=1), index=concepts)
+    up_ratio = round(float((r1.dropna() > 0).mean() * 100), 1)
+    for cname, s in [("r1", r1), ("r5", r5), ("r20", r20)]:
+        lst[cname] = s
+    for cname, s in [("up", up_n), ("dn", dn_n)]:
+        lst[cname] = s
+
+    scored = lst.dropna(subset=["r1"])
+    if scored.empty:
+        return {"ok": True, "perf_ok": False}
+    # board 行结构与 THS 版一致 → 前端同一渲染函数复用
+    sd = pd.to_datetime(scored["start_date"], errors="coerce")
+    scored = scored.assign(_sd=sd).sort_values(["_sd", scored.index.name or "concept_code"],
+                                               ascending=[False, True], kind="stable")
+    board = [[i, r["name"], str(r["start_date"])[:10],
+              None if pd.isna(r["r1"]) else round(float(r["r1"]), 2),
+              None if pd.isna(r["r5"]) else round(float(r["r5"]), 2),
+              None if pd.isna(r["r20"]) else round(float(r["r20"]), 2),
+              int(r["members"]),
+              int(r["up"]) if "up" in r and pd.notna(r["up"]) else 0,
+              int(r["dn"]) if "dn" in r and pd.notna(r["dn"]) else 0]
+             for i, r in scored.iterrows()]
+
+    # 曲线只截近 250 个交易日 (与 THS 版一致, 热力图窗口最长 60 日); 只存 board 内概念省体积
+    full_dates = dates
+    CURVE_DAYS = 250
+    dates = dates[-CURVE_DAYS:]
+    keep = set(scored.index)
+    curve = {}
+    for k, code in enumerate(concepts):
+        if code not in keep:
+            continue
+        curve[code] = [None if np.isnan(v) else round(float(v), 2)
+                       for v in mean_mat[k, -CURVE_DAYS:]]
+
+    return {
+        "ok": True,
+        "perf_ok": True,
+        "perf_day": last_day,
+        "perf_start": full_dates[0],
+        "perf_days": len(full_dates),
+        "n_concepts": int(scored.shape[0]),
+        "up_ratio": up_ratio,
+        "board": board,
+        "dates": [str(d) for d in dates],
+        "curve": curve,
+    }
+
+
 # ---------------------------------------------------------------- ⑨b 概念门控(vote2)
 GATE_WARM = "2024-10-01"    # 价格暖机起点(为 2025-01-02 的 MA60 凑足 60 日窗口)
 GATE_VSTART = "2025-01-01"  # 三票/门控展示起点
@@ -603,6 +719,7 @@ def main() -> None:
         "rate": build_link_rate(),
         "const": build_const_change(),
         "concept": build_concept(name_map),
+        "concept_jq": build_concept_jq(),                                       # 聚宽等权热力图存档
         "concept_gate": build_concept_gate(),                                   # SC 码(聚宽)版
         "concept_gate_ths": build_concept_gate(                                 # 同花顺版(票C=官方指数)
             "data/ths_concept/concept_vote2_daily_ths.parquet",
@@ -1014,7 +1131,7 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
   h += `</div>`;
   if (P.perf_ok) {
     h += `
-  <div class="card"><h3>概念热力图 <span class="tag">行=概念(按所选口径降序) · 列=交易日 · 每格=同花顺概念指数当日涨幅% · 红=涨 绿=跌 · 空白=无数据</span></h3>
+  <div class="card"><h3>概念热力图 · 同花顺 <span class="tag">行=概念(按所选口径降序) · 列=交易日 · 每格=同花顺概念指数当日涨幅% · 红=涨 绿=跌 · 空白=无数据</span></h3>
     <div class="note" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
       <span style="color:var(--sub)">排序</span><span id="cpHeatSort"></span>
       <span style="color:var(--sub)">窗口</span><span id="cpHeatWin"></span>
@@ -1034,6 +1151,27 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
     </div>
     <div id="cpHeatXAxis" style="position:relative;width:100%;height:16px;margin-top:2px;font-size:10px;color:#8b94a8"></div>
     <div class="note">固定色标 ±5%（超出饱和在端点色, 悬停显示真实值）；全部 ${P.board.length} 个概念，滚动时按需渲染可见行（画布保持小尺寸，滚动流畅）；点击色块弹出当日成分股明细；空白格 = 当日无数据。曲线仅含近 250 个交易日（更早历史见行情覆盖）。</div></div>
+  ${D.concept_jq && D.concept_jq.ok && D.concept_jq.perf_ok ? `
+  <div class="card"><h3>概念热力图 · 聚宽等权（存档） <span class="tag">行=概念 · 列=交易日 · 每格=成分股等权当日涨幅% · 个股行情日更 · 成分快照冻结于 2026-11-18</span></h3>
+    <div class="note" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <span style="color:var(--sub)">排序</span><span id="cpHeatJqSort"></span>
+      <span style="color:var(--sub)">窗口</span><span id="cpHeatJqWin"></span>
+      <span style="color:var(--sub)">|</span>
+      <label style="cursor:pointer"><input type="checkbox" id="cpHeatJqOnlyNew"> 只看近半年新概念</label>
+      <input id="cpHeatJqQ" placeholder="搜概念名/代码过滤" style="flex:1;min-width:150px;max-width:250px;padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:12px">
+    </div>
+    <div class="heat-scroll" id="cpHeatJqScroll" style="position:relative;width:100%;max-height:780px;overflow-y:auto">
+      <div id="cpHeatJqSpacer" style="position:relative;width:100%">
+        <div id="cpHeatJq" style="position:absolute;left:0;right:0;width:100%"></div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;justify-content:center;margin-top:6px;font-size:10px;color:#8b94a8">
+      <span>-5%</span>
+      <span style="display:inline-block;width:220px;height:10px;border-radius:5px;background:linear-gradient(to right,#3ba776,#1e2b25,#161b26,#2b1d1d,#e05d5d)"></span>
+      <span>+5%</span>
+    </div>
+    <div id="cpHeatJqXAxis" style="position:relative;width:100%;height:16px;margin-top:2px;font-size:10px;color:#8b94a8"></div>
+    <div class="note">旧聚宽概念(SC 码)存档版: 成分快照冻结在停抓日(2026-11-18), 概念集合不再新增; 个股行情仍在日更, 等权涨跌每日照常计算。口径=成分股等权日涨跌幅, 与同花顺官方概念指数(上方)口径不同, 概念集合也略有差异。</div></div>` : ""}
   <div class="card"><h3>概念涨跌幅排行 <span class="tag">按成立日期倒序 · 今日 / 5日 / 20日 · 同花顺概念指数 · 点击行查看成分股</span></h3>
     <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
       <label style="cursor:pointer"><input type="checkbox" id="cpShowStart" checked> 按成立日期排序</label>
@@ -1095,12 +1233,11 @@ draw(){
 
   const fmt = v => v==null ? "—" : (v>0?"+":"")+v.toFixed(2);   // 热力图 tooltip 与排行表共用
 
-  // ---- 热力图: 行=概念(降序) × 列=交易日, 每格=同花顺概念指数当日涨幅% ----
-  // 数据源与排行表同源: P.board [code,name,start,r1,r5,r20,成员,涨,跌] + P.curve[code][i]
-  const heat = {sort: 3, win: 20};    // 默认: 按"今日%"降序 · 近 20 个交易日
-  const heatSorts = {3:"今日%", 4:"5日%", 5:"20日%", 6:"成员数", "-2":"成立日期"};
-  const heatWins = [10, 20, 60];
-  let heatChart = null;
+  // ---- 热力图 ×2: 同花顺官方指数(主, 日更) + 聚宽 SC 码等权(存档, 行情止于停抓日) ----
+  // setupCpHeat(数据, DOM 后缀, 下钻回调): 两实例共用同一虚拟化渲染逻辑。
+  // 后缀 "" → cpHeatXxx(同花顺), "Jq" → cpHeatJqXxx(聚宽); drill(code, date) 为色块点击回调。
+  const HEAT_SORTS = {3:"今日%", 4:"5日%", 5:"20日%", 6:"成员数", "-2":"成立日期"};
+  const HEAT_WINS = [10, 20, 60];
   // ---- 虚拟化: 画布只画可见行, 外层容器用占位层撑出全量高度负责滚动 ----
   // 背景: 全量 377 行在 Retina 下画布高 19792px, 超过 GPU 纹理上限 16384, 合成器被迫
   //       切块重光栅化 → 滚动卡顿(主线程 rAF 仍是 60fps, 卡在合成器侧, 难以用 JS 剖析发现)。
@@ -1110,153 +1247,162 @@ draw(){
   const ROW_H = 26, HEAT_TOP = 6, HEAT_BOTTOM = 58;    // 首行 y 偏移 / 底部留白(x 轴 + 色标已外置, 仅留间距); 单行概念名标签
   const HEAT_VIEW_MAX = 780;                            // = .heat-scroll max-height
   const HEAT_BUF = 6;                                   // 可视区上下各预留的缓冲行数
-  function heatOrder(){
-    // 过滤(近半年新概念 + 搜索框) → 排序, 返回 board 下标有序数组(即热力图自上而下的行序)
-    const onlyNew = document.getElementById("cpHeatOnlyNew") && document.getElementById("cpHeatOnlyNew").checked;
-    const q = (document.getElementById("cpHeatQ")?.value || "").trim().toLowerCase();
-    const cutoff = Date.now() - 183 * 864e5;
-    let idx = P.board.map((r,i)=>i).filter(i=>{
-      const r = P.board[i];
-      if (onlyNew && +new Date(r[2]) < cutoff) return false;
-      if (q && !(String(r[1]).toLowerCase().includes(q) || String(r[0]).toLowerCase().includes(q))) return false;
-      return true;});
-    const k = heat.sort;
-    idx.sort((a,b)=>{
-      if (k === -2) return P.board[b][2].localeCompare(P.board[a][2]) || a-b;   // 成立日期倒序(最新在前)
-      const va = P.board[a][k], vb = P.board[b][k];
-      return (va==null?1:vb==null?-1:(vb-va)) || a-b;});
-    return idx;
-  }
-  const heatView = {order: [], first: -1};   // 渲染窗口: 行序 + 窗口首行下标(-1 = 尚未渲染)
-  function drawCpHeat(force){
-    const el = document.getElementById("cpHeat"); if(!el) return;
-    const sc = document.getElementById("cpHeatScroll");
-    const order = heatOrder();
-    heatView.order = order;
-    const total = order.length;
-    // ---- 几何: 占位层撑出全量高度(原生滚动条长度与全量渲染一致) ----
-    const fullH = HEAT_TOP + total * ROW_H + HEAT_BOTTOM;   // 全量文档高度(含首尾留白)
-    document.getElementById("cpHeatSpacer").style.height = fullH + "px";
-    const viewH = Math.min(HEAT_VIEW_MAX, fullH);           // 容器实际可视高度
-    const visRows = Math.max(1, Math.ceil(viewH / ROW_H));  // 可视区能容纳的行数
-    const nRows = Math.min(total, visRows + HEAT_BUF * 2);  // 窗口行数 = 可视行 + 上下缓冲
-    // 滚动位置 → 窗口首行。以"缓冲行数"领先滚动, 使可视区上方也保留已渲染的行(向上滚不白屏)
-    const st = sc ? sc.scrollTop : 0;
-    const topRow = Math.max(0, (st - HEAT_TOP) / ROW_H);    // 可视区顶边对应的行号(小数)
-    let first = Math.max(0, Math.min(Math.floor(topRow) - HEAT_BUF, total - nRows));
-    // 画布绝对定位在全量坐标中: 首行的 y = HEAT_TOP + first*ROW_H。滚动容器自己负责滚动,
-    // 画布就像全量渲染时那样"待在原地", 只不过只画了窗口内的行 → 行永远落在正确位置, 无跳变。
-    const rows = order.slice(first, first + nRows).map(i=>P.board[i]);
-    const nD = Math.min(heat.win, P.dates.length);
-    const dates = P.dates.slice(-nD), d0 = P.dates.length - nD;
-    const yCats = rows.map(r=>r[1]);   // 纵轴只显示概念名(代码在 tooltip 里)
-    const data = [];   // [xIndex, yIndex, value] 窗口内逐格, null 不入 data(空白格)
-    rows.forEach((r,y)=>{
-      const cur = P.curve[r[0]] || [];
-      for (let j=0;j<nD;j++){
-        const v = cur[d0+j];
-        if (v!=null) data.push([j, y, v]);
-      }});
-    const sameWindow = (first === heatView.first) && !force;
-    heatView.first = first;
-    el.style.top = (HEAT_TOP + first * ROW_H) + "px";   // 绝对定位: 画布顶边 = 首行真实位置
-    el.style.height = (rows.length * ROW_H) + "px";
-    if (sameWindow) return;                              // 同一窗口(仅滚动余数变化): 位置不变, 不重绘
-    if (!heatChart){ heatChart = echarts.init(el, null, {renderer:"canvas"}); CHARTS.push(heatChart); }
-    else heatChart.resize();
-    heatChart.setOption({
-      tooltip:{trigger:"item", confine:true,
-        formatter(ps){
-        const p = ps; if(!p || !p.value) return "";
-        const r = rows[p.value[1]];
-        const v = p.value[2];
-        return `<b>${r[0]} ${r[1]}</b> · ${P.dates[d0+p.value[0]]}<br>` +
-          `当日涨幅 <span class="${v>0?"up":v<0?"dn":""}" style="font-weight:600">${(v>0?"+":"")+v.toFixed(2)}%</span><br>` +
-          `近5日/20日/成员: ${fmt(r[4])}% / ${fmt(r[5])}% / ${r[6]}只` +
-          `<br><span style="color:#8b94a8">点击查看当日成分股</span>`;}},
-      grid:{left:170,right:22,top:0,bottom:0,containLabel:false},
-      xAxis:{type:"category",data:dates,splitArea:{show:true},
-        axisLine:{show:false},axisTick:{show:false},axisLabel:{show:false}},
-      yAxis:{type:"category",data:yCats,inverse:true,
-        axisLine:{show:false},axisTick:{show:false},
-        axisLabel:{color:"#dde3ee",fontSize:12,fontWeight:600,width:158,overflow:"truncate"}},
-      visualMap:{show:false,type:"continuous",min:-5,max:5,
-        inRange:{color:["#3ba776","#1e2b25","#161b26","#2b1d1d","#e05d5d"]}},
-      series:[{type:"heatmap",data,
-        progressive:4000,
-        itemStyle:{borderColor:"#0e1117",borderWidth:1},
-        emphasis:{itemStyle:{borderColor:"#5b8def",borderWidth:1.5,shadowColor:"rgba(91,141,239,.6)",shadowBlur:6}}}]
-    }, true);
-    heatChart.off("click");
-    heatChart.on("click", ps=>{
-      const y = ps.value && ps.value[1];
-      if (y!=null && rows[y]) openConceptModal(rows[y][0], P.dates[d0 + ps.value[0]]); });
-    // x 轴日期条(独立于画布, 滚动时固定可见): 与画布 grid 同参数, 每列居中一个标签, 抽样显示
-    const xa = document.getElementById("cpHeatXAxis");
-    if (xa){
-      const GL = 170, GR = 22;                            // = grid left/right
-      const step = Math.max(1, Math.ceil(nD / 16));       // 最多约 16 个标签, 与原 axisLabel interval 一致
-      const w = Math.max(0, (xa.clientWidth - GL - GR) / Math.max(1, nD));
-      let hh = `<div style="position:absolute;left:0;top:0;bottom:0;width:${GL}px"></div>`;
-      for (let j = 0; j < nD; j += step){
-        hh += `<div style="position:absolute;top:0;width:${w}px;left:${GL + j * w}px;text-align:center;overflow:visible;white-space:nowrap">${dates[j].slice(5)}</div>`;
-      }
-      xa.innerHTML = hh;
+  window._heatRedraws = window._heatRedraws || [];      // 各实例重绘函数注册表(window resize 用)
+  function setupCpHeat(HP, sfx, drill){
+    // HP = {board, dates, curve} 与 D.concept 同构
+    if (!document.getElementById("cpHeat" + sfx)) return;
+    const heat = {sort: 3, win: 20};    // 默认: 按"今日%"降序 · 近 20 个交易日
+    let heatChart = null;
+    const heatView = {first: -1};       // 渲染窗口: 窗口首行下标(-1 = 尚未渲染)
+    const id = sel => document.getElementById("cpHeat" + sfx + sel);
+    function heatOrder(){
+      // 过滤(近半年新概念 + 搜索框) → 排序, 返回 board 下标有序数组(即热力图自上而下的行序)
+      const onlyNew = id("OnlyNew") && id("OnlyNew").checked;
+      const q = (id("Q")?.value || "").trim().toLowerCase();
+      const cutoff = Date.now() - 183 * 864e5;
+      let idx = HP.board.map((r,i)=>i).filter(i=>{
+        const r = HP.board[i];
+        if (onlyNew && +new Date(r[2]) < cutoff) return false;
+        if (q && !(String(r[1]).toLowerCase().includes(q) || String(r[0]).toLowerCase().includes(q))) return false;
+        return true;});
+      const k = heat.sort;
+      idx.sort((a,b)=>{
+        if (k === -2) return HP.board[b][2].localeCompare(HP.board[a][2]) || a-b;   // 成立日期倒序(最新在前)
+        const va = HP.board[a][k], vb = HP.board[b][k];
+        return (va==null?1:vb==null?-1:(vb-va)) || a-b;});
+      return idx;
     }
-  }
-  // 滚动 → 重算窗口。每帧最多算一次; 跨行才重绘, 同窗口内只平移(rAF 级轻量)
-  let heatScrollRaf = 0;
-  function onHeatScroll(){
-    if (heatScrollRaf) return;
-    heatScrollRaf = requestAnimationFrame(()=>{
-      heatScrollRaf = 0;
-      drawCpHeat(false);
-    });
-  }
-  // 排序/窗口/过滤控件: pill 按钮组, 点击切换后重绘(先清空容器避免重复追加)
-  (function initHeatCtl(){
-    const sortBox = document.getElementById("cpHeatSort");
+    function drawCpHeat(force){
+      const el = id(""); if(!el) return;
+      const sc = id("Scroll");
+      const order = heatOrder();
+      const total = order.length;
+      // ---- 几何: 占位层撑出全量高度(原生滚动条长度与全量渲染一致) ----
+      const fullH = HEAT_TOP + total * ROW_H + HEAT_BOTTOM;   // 全量文档高度(含首尾留白)
+      const sp = id("Spacer");
+      if (!sp) return;                        // 卡片 DOM 不完整(页面重建竞态)时静默跳过
+      sp.style.height = fullH + "px";
+      const viewH = Math.min(HEAT_VIEW_MAX, fullH);           // 容器实际可视高度
+      const visRows = Math.max(1, Math.ceil(viewH / ROW_H));  // 可视区能容纳的行数
+      const nRows = Math.min(total, visRows + HEAT_BUF * 2);  // 窗口行数 = 可视行 + 上下缓冲
+      // 滚动位置 → 窗口首行。以"缓冲行数"领先滚动, 使可视区上方也保留已渲染的行(向上滚不白屏)
+      const st = sc ? sc.scrollTop : 0;
+      const topRow = Math.max(0, (st - HEAT_TOP) / ROW_H);    // 可视区顶边对应的行号(小数)
+      let first = Math.max(0, Math.min(Math.floor(topRow) - HEAT_BUF, total - nRows));
+      // 画布绝对定位在全量坐标中: 首行的 y = HEAT_TOP + first*ROW_H。滚动容器自己负责滚动,
+      // 画布就像全量渲染时那样"待在原地", 只不过只画了窗口内的行 → 行永远落在正确位置, 无跳变。
+      const rows = order.slice(first, first + nRows).map(i=>HP.board[i]);
+      const nD = Math.min(heat.win, HP.dates.length);
+      const dates = HP.dates.slice(-nD), d0 = HP.dates.length - nD;
+      const yCats = rows.map(r=>r[1]);   // 纵轴只显示概念名(代码在 tooltip 里)
+      const data = [];   // [xIndex, yIndex, value] 窗口内逐格, null 不入 data(空白格)
+      rows.forEach((r,y)=>{
+        const cur = HP.curve[r[0]] || [];
+        for (let j=0;j<nD;j++){
+          const v = cur[d0+j];
+          if (v!=null) data.push([j, y, v]);
+        }});
+      const sameWindow = (first === heatView.first) && !force;
+      heatView.first = first;
+      el.style.top = (HEAT_TOP + first * ROW_H) + "px";   // 绝对定位: 画布顶边 = 首行真实位置
+      el.style.height = (rows.length * ROW_H) + "px";
+      if (sameWindow) return;                              // 同一窗口(仅滚动余数变化): 位置不变, 不重绘
+      if (!heatChart){ heatChart = echarts.init(el, null, {renderer:"canvas"}); CHARTS.push(heatChart); }
+      else heatChart.resize();
+      heatChart.setOption({
+        tooltip:{trigger:"item", confine:true,
+          formatter(ps){
+          const pv = ps; if(!pv || !pv.value) return "";
+          const r = rows[pv.value[1]];
+          const v = pv.value[2];
+          return `<b>${r[0]} ${r[1]}</b> · ${HP.dates[d0+pv.value[0]]}<br>` +
+            `当日涨幅 <span class="${v>0?"up":v<0?"dn":""}" style="font-weight:600">${(v>0?"+":"")+v.toFixed(2)}%</span><br>` +
+            `近5日/20日/成员: ${fmt(r[4])}% / ${fmt(r[5])}% / ${r[6]}只` +
+            `<br><span style="color:#8b94a8">点击查看当日成分股</span>`;}},
+        grid:{left:170,right:22,top:0,bottom:0,containLabel:false},
+        xAxis:{type:"category",data:dates,splitArea:{show:true},
+          axisLine:{show:false},axisTick:{show:false},axisLabel:{show:false}},
+        yAxis:{type:"category",data:yCats,inverse:true,
+          axisLine:{show:false},axisTick:{show:false},
+          axisLabel:{color:"#dde3ee",fontSize:12,fontWeight:600,width:158,overflow:"truncate"}},
+        visualMap:{show:false,type:"continuous",min:-5,max:5,
+          inRange:{color:["#3ba776","#1e2b25","#161b26","#2b1d1d","#e05d5d"]}},
+        series:[{type:"heatmap",data,
+          progressive:4000,
+          itemStyle:{borderColor:"#0e1117",borderWidth:1},
+          emphasis:{itemStyle:{borderColor:"#5b8def",borderWidth:1.5,shadowColor:"rgba(91,141,239,.6)",shadowBlur:6}}}]
+      }, true);
+      heatChart.off("click");
+      heatChart.on("click", ps=>{
+        const y = ps.value && ps.value[1];
+        if (y!=null && rows[y]) drill(rows[y][0], HP.dates[d0 + ps.value[0]]); });
+      // x 轴日期条(独立于画布, 滚动时固定可见): 与画布 grid 同参数, 每列居中一个标签, 抽样显示
+      const xa = id("XAxis");
+      if (xa){
+        const GL = 170, GR = 22;                            // = grid left/right
+        const step = Math.max(1, Math.ceil(nD / 16));       // 最多约 16 个标签, 与原 axisLabel interval 一致
+        const w = Math.max(0, (xa.clientWidth - GL - GR) / Math.max(1, nD));
+        let hh = `<div style="position:absolute;left:0;top:0;bottom:0;width:${GL}px"></div>`;
+        for (let j = 0; j < nD; j += step){
+          hh += `<div style="position:absolute;top:0;width:${w}px;left:${GL + j * w}px;text-align:center;overflow:visible;white-space:nowrap">${dates[j].slice(5)}</div>`;
+        }
+        xa.innerHTML = hh;
+      }
+    }
+    // 滚动 → 重算窗口。每帧最多算一次; 跨行才重绘, 同窗口内只平移(rAF 级轻量)
+    let heatScrollRaf = 0;
+    const sc = id("Scroll");
+    if (sc && !sc._heatBound){
+      sc._heatBound = true;
+      sc.addEventListener("scroll", ()=>{
+        if (heatScrollRaf) return;
+        heatScrollRaf = requestAnimationFrame(()=>{ heatScrollRaf = 0; drawCpHeat(false); });
+      }, {passive: true});
+    }
+    // 排序/窗口/过滤控件: pill 按钮, 状态存实例闭包; 切换后只同步高亮不重建 DOM
+    const sortBox = id("Sort"), winBox = id("Win");
+    const pillCss = on => "padding:2px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--sub);cursor:pointer;font-size:11px" +
+      (on ? ";color:#fff;background:#2563eb;border-color:#2563eb" : "");
+    function syncCtl(){
+      sortBox && sortBox.querySelectorAll("button").forEach(b=>{ b.style.cssText = pillCss(+b.dataset.k === heat.sort); });
+      winBox && winBox.querySelectorAll("button").forEach(b=>{ b.style.cssText = pillCss(+b.dataset.n === heat.win); });
+    }
     if (sortBox){
       sortBox.innerHTML = "";
-      Object.entries(heatSorts).forEach(([k,label])=>{
+      Object.entries(HEAT_SORTS).forEach(([k,label])=>{
         k = +k;
         const b = document.createElement("button");
-        b.className = "pill"; b.textContent = label;
-        b.style.cssText = "padding:2px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--sub);cursor:pointer;font-size:11px" +
-          (k===heat.sort ? ";color:#fff;background:#2563eb;border-color:#2563eb" : "");
-        b.onclick = ()=>{ heat.sort = k; initHeatCtl(); drawCpHeat(true); };
+        b.className = "pill"; b.textContent = label; b.dataset.k = k;
+        b.onclick = ()=>{ heat.sort = k; syncCtl(); drawCpHeat(true); };
         sortBox.appendChild(b);
       });
     }
-    const winBox = document.getElementById("cpHeatWin");
     if (winBox){
       winBox.innerHTML = "";
-      heatWins.forEach(n=>{
+      HEAT_WINS.forEach(n=>{
         const b = document.createElement("button");
-        b.className = "pill"; b.textContent = `${n}日`;
-        b.style.cssText = "padding:2px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--sub);cursor:pointer;font-size:11px" +
-          (n===heat.win ? ";color:#fff;background:#2563eb;border-color:#2563eb" : "");
-        b.onclick = ()=>{ heat.win = n; initHeatCtl(); drawCpHeat(true); };
+        b.className = "pill"; b.textContent = `${n}日`; b.dataset.n = n;
+        b.onclick = ()=>{ heat.win = n; syncCtl(); drawCpHeat(true); };
         winBox.appendChild(b);
       });
     }
-    const chk = document.getElementById("cpHeatOnlyNew");
-    if (chk && !chk._bound){ chk._bound = true; chk.onchange = ()=>{ resetHeatScroll(); drawCpHeat(true); }; }
-    const q = document.getElementById("cpHeatQ");
-    if (q && !q._bound){ q._bound = true; let t; q.oninput = ()=>{ clearTimeout(t); t = setTimeout(()=>{ resetHeatScroll(); drawCpHeat(true); }, 250); }; }
-  })();
-  // 过滤/换排序后回到顶部: 行序变了, 旧滚动位置没有意义
-  function resetHeatScroll(){
-    const sc = document.getElementById("cpHeatScroll");
-    if (sc) sc.scrollTop = 0;
+    // 过滤/换排序后回到顶部: 行序变了, 旧滚动位置没有意义
+    const chk = id("OnlyNew");
+    if (chk) chk.onchange = ()=>{ if (sc) sc.scrollTop = 0; drawCpHeat(true); };
+    const q = id("Q");
+    if (q){ let t; q.oninput = ()=>{ clearTimeout(t); t = setTimeout(()=>{ if (sc) sc.scrollTop = 0; drawCpHeat(true); }, 250); }; }
+    // 窗口尺寸变化: 画布宽度/x 轴列宽都要重算, 强制重绘(首个实例负责绑定全局 resize)
+    if (!window._heatResizeBound){
+      window._heatResizeBound = true;
+      let t; window.addEventListener("resize", ()=>{ clearTimeout(t); t = setTimeout(()=>{ (window._heatRedraws||[]).forEach(fn=>fn()); }, 150); });
+    }
+    window._heatRedraws.push(()=>drawCpHeat(true));
+    syncCtl();
+    drawCpHeat(true);
   }
-  (function initHeatScroll(){
-    const sc = document.getElementById("cpHeatScroll");
-    if (sc && !sc._heatBound){ sc._heatBound = true; sc.addEventListener("scroll", onHeatScroll, {passive: true}); }
-    // 窗口尺寸变化: 画布宽度/x 轴列宽都要重算, 强制重绘(全局 resize 已对实例 resize, 这里补数据层)
-    if (!window._heatResizeBound){ window._heatResizeBound = true; let t; window.addEventListener("resize", ()=>{ clearTimeout(t); t = setTimeout(()=>drawCpHeat(true), 150); }); }
-  })();
-  drawCpHeat(true);
+  setupCpHeat(P, "", openConceptModal);
+  if (D.concept_jq && D.concept_jq.ok && D.concept_jq.perf_ok) setupCpHeat(D.concept_jq, "Jq",
+    (code, date)=>openConceptModal(code, date, "jq"));   // 下钻走聚宽旧成分表(src=jq)
 
   // 排行表: [code,name,start,r1,r5,r20,成员,涨,跌] 可按列排序, 默认按成立日期倒序(最新在前)
   const cell = v => v==null ? "—" : `<span class="${v>0?"up":v<0?"dn":""}">${fmt(v)}%</span>`;
@@ -1334,10 +1480,11 @@ draw(){
     document.body.appendChild(modal);
     modal.onclick = e => { if (e.target===modal || e.target.id==="cpModalClose") modal.style.display="none"; };
   }
-  function openConceptModal(code, date){
+  function openConceptModal(code, date, src){
     const list = P.members[code] || [];
     const nm = c => P.stock_names[c] || c;
-    const cname = P.board.find(r=>r[0]===code)?.[1]||"";
+    // 聚宽存档图的概念码不在 THS board 里, 两个 board 都查
+    const cname = (P.board.find(r=>r[0]===code) || (D.concept_jq && D.concept_jq.board.find(r=>r[0]===code)) || [])[1] || "";
     // 带日期 = 热力图点击, 服务端现查当日涨跌排行; 不带 = 排行表点击, 用内嵌最新快照
     if (date){
       const body = document.getElementById("cpModalBody");
@@ -1345,7 +1492,8 @@ draw(){
       // 首次点击后预取最新日, 后续点击秒开(端点本身 <10ms)
       body.innerHTML = `<div class="note">加载中…</div>`;
       modal.style.display = "flex";
-      fetch(`/api/jq_extra/concept_members?code=${encodeURIComponent(code)}&date=${date}`)
+      fetch(`/api/jq_extra/concept_members?code=${encodeURIComponent(code)}&date=${date}` +
+            (src ? `&src=${src}` : ""))   // src=jq → 用聚宽旧成分表(存档热力图下钻)
         .then(r=>r.json()).then(d=>{
           if (!d.ok){ body.innerHTML = `<div class="note">${d.error||"查询失败"}</div>`; return; }
           const cell = v => v==null ? `<span style="color:var(--sub)">停牌/无行情</span>`
