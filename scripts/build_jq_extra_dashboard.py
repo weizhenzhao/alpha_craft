@@ -1645,7 +1645,7 @@ PANES.push({id:"cpjq", name:"⑩ 概念板块(聚宽)", render(){
     <div class="reading"><div class="k">涨跌概念比</div><div class="v">${J.up_ratio}% <span style="font-size:11px;color:var(--sub)">上涨概念占比</span></div></div>
     <div class="reading"><div class="k">口径</div><div class="v" style="font-size:12px;font-weight:400">成分股等权日涨跌 (SC 码)</div></div>
   </div>
-  <div class="card"><h3>概念热力图 · 聚宽等权 <span class="tag">行=概念(按所选口径降序) · 列=交易日 · 每格=成分股等权当日涨幅% · 红=涨 绿=跌 · 空白=无数据</span></h3>
+  <div class="card"><h3>概念热力图 · 聚宽等权 <span class="tag">行=概念(按所选口径降序) · 列=交易日 · 每格=成分股等权当日涨幅% · 红=涨 绿=跌 · 色标 ±20%(超出饱和) · 空白=无数据</span></h3>
     <div class="note" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
       <span style="color:var(--sub)">排序</span><span id="cpHeatJqSort"></span>
       <span style="color:var(--sub)">窗口</span><span id="cpHeatJqWin"></span>
@@ -1659,9 +1659,9 @@ PANES.push({id:"cpjq", name:"⑩ 概念板块(聚宽)", render(){
       </div>
     </div>
     <div style="display:flex;align-items:center;gap:10px;justify-content:center;margin-top:6px;font-size:10px;color:#8b94a8">
-      <span>-5%</span>
+      <span>-20%</span>
       <span style="display:inline-block;width:220px;height:10px;border-radius:5px;background:linear-gradient(to right,#3ba776,#1e2b25,#161b26,#2b1d1d,#e05d5d)"></span>
-      <span>+5%</span>
+      <span>+20%</span>
     </div>
     <div id="cpHeatJqXAxis" style="position:relative;width:100%;height:16px;margin-top:2px;font-size:10px;color:#8b94a8"></div>
     <div class="note">旧聚宽概念(SC 码)存档版: 成分快照冻结在停抓日(2026-11-18), 概念集合不再新增; 个股行情仍在日更, 等权涨跌每日照常计算。同花顺官方概念指数口径见「⑨ 概念板块(同花顺)」页。</div></div>
@@ -1766,7 +1766,7 @@ draw(){
         yAxis:{type:"category",data:yCats,inverse:true,
           axisLine:{show:false},axisTick:{show:false},
           axisLabel:{color:"#dde3ee",fontSize:12,fontWeight:600,width:158,overflow:"truncate"}},
-        visualMap:{show:false,type:"continuous",min:-5,max:5,
+        visualMap:{show:false,type:"continuous",min:-20,max:20,
           inRange:{color:["#3ba776","#1e2b25","#161b26","#2b1d1d","#e05d5d"]}},
         series:[{type:"heatmap",data,
           progressive:4000,
