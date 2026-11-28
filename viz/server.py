@@ -1159,30 +1159,6 @@ def bt_report_status() -> dict:
         return dict(_BT_JOB, log=_tail(_BT_JOB["log"], 60))
 
 
-def pipeline_run(mode: str) -> dict:
-    if mode not in ("daily", "buy", "sell", "status", "ping", "test_order"):
-        return {"ok": False, "error": f"未知 mode: {mode}"}
-    with _LIVE_LOCK:
-        if _LIVE_JOB["running"]:
-            return {"ok": False, "busy": True, "mode": _LIVE_JOB["mode"]}
-    threading.Thread(target=_run_pipeline_job, args=(mode,), daemon=True).start()
-    return {"ok": True, "started": True, "mode": mode}
-
-
-def kill_switch(set_to: str | None) -> dict:
-    os.makedirs(os.path.dirname(KILL_SWITCH), exist_ok=True)
-    if set_to is None:
-        on = os.path.isfile(KILL_SWITCH) and open(KILL_SWITCH, encoding="utf-8").read().strip() == "0"
-        return {"on": on}
-    if set_to not in ("0", "1"):
-        return {"ok": False, "error": "set 只能是 0(急停) 或 1(恢复)"}
-    with open(KILL_SWITCH, "w", encoding="utf-8") as f:
-        f.write(set_to)
-    on = set_to == "0"
-    _pipeline_log(f"急停开关 → {'开（不下单）' if on else '关（恢复自动）'}（viz 触发）")
-    return {"ok": True, "on": on}
-
-
 # ---------------------------------------------------------------------------
 # 市场雷达（JQ 扩展数据集）刷新（viz「市场雷达」页）
 #   GET /api/jq_extra/refresh -> 后台线程跑 fetch_jq_extra.py 增量 + build_jq_extra_dashboard.py
@@ -1358,6 +1334,30 @@ def concept_members_on_date(code: str, date: str, src: str = "") -> dict:
     return {"ok": True, "date": str(day.date()), "code": code,
             "n_members": len(members), "n_traded": sum(1 for r in rows if r[2] is not None),
             "up": up, "rows": rows}
+
+
+def pipeline_run(mode: str) -> dict:
+    if mode not in ("daily", "buy", "sell", "status", "ping", "test_order"):
+        return {"ok": False, "error": f"未知 mode: {mode}"}
+    with _LIVE_LOCK:
+        if _LIVE_JOB["running"]:
+            return {"ok": False, "busy": True, "mode": _LIVE_JOB["mode"]}
+    threading.Thread(target=_run_pipeline_job, args=(mode,), daemon=True).start()
+    return {"ok": True, "started": True, "mode": mode}
+
+
+def kill_switch(set_to: str | None) -> dict:
+    os.makedirs(os.path.dirname(KILL_SWITCH), exist_ok=True)
+    if set_to is None:
+        on = os.path.isfile(KILL_SWITCH) and open(KILL_SWITCH, encoding="utf-8").read().strip() == "0"
+        return {"on": on}
+    if set_to not in ("0", "1"):
+        return {"ok": False, "error": "set 只能是 0(急停) 或 1(恢复)"}
+    with open(KILL_SWITCH, "w", encoding="utf-8") as f:
+        f.write(set_to)
+    on = set_to == "0"
+    _pipeline_log(f"急停开关 → {'开（不下单）' if on else '关（恢复自动）'}（viz 触发）")
+    return {"ok": True, "on": on}
 
 
 def start_update(index: str) -> dict:

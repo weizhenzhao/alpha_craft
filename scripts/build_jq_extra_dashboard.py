@@ -10,7 +10,8 @@
   ⑥ 互联互通额度  market_ml_quota_daily.csv         北向/南向资金流量
   ⑦ 结算汇率      market_link_rate_daily.csv        港股通汇兑成本
   ⑧ 标的变动      market_el_const_change.csv        可交易池扩容/缩容
-  ⑨ 概念板块      concept_list.csv + concept_members_latest.csv
+  ⑨ 概念板块      ths_concept/concept_list.csv + concept_members_latest.csv (同花顺)
+  ⑩ 概念板块(聚宽) concept_list.csv + concept_members_latest.csv (旧聚宽 SC 码存档)
 
 运行: python scripts/build_jq_extra_dashboard.py   (或被 viz /jq_extra 页面按需触发)
 """
@@ -788,7 +789,7 @@ th.num{text-align:right}
 <body>
 <div class="wrap">
   <h1>市场雷达 <span style="font-size:13px;color:var(--sub);font-weight:400">JQData 扩展数据集</span></h1>
-  <div class="sub">龙虎榜 · 两融 · AH 溢价 · 交易所概况 · 北向十大 · 互联互通额度 · 结算汇率 · 标的变动 · 概念板块
+  <div class="sub">龙虎榜 · 两融 · AH 溢价 · 交易所概况 · 北向十大 · 互联互通额度 · 结算汇率 · 标的变动 · 概念板块(同花顺) · 概念板块(聚宽)
    — 生成时间 <span id="genTime"></span> · 由 <code>scripts/build_jq_extra_dashboard.py</code> 从 <code>data/jq_extra/</code> 汇总</div>
   <div class="tabs" id="tabs"></div>
   <div id="panes"></div>
@@ -884,6 +885,154 @@ function simpleTable(rows, headers, colorCol, barCol, barMax){
 function barRowsTable(rows){ // 近20日净买/净卖榜: [名称, 净额, 次数]
   return simpleTable(rows, ["股票","累计净额(亿)","上榜次数"], 1, 1);
 }
+
+
+// ==== 概念门控 VOTE2 · 构建器(⑨/⑩ 页共用; pfx=""=SC版, "Ths"=同花顺版) ====
+  // ---- 概念门控 VOTE2 · 同花顺(聚宽 SC 版在⑩页, 通过 window._setupCpGate 复用本构建器) ----
+  function setupGate(cfg){
+    const G = cfg.data;
+    let GD = null, gSortKey = "rank", gSortAsc = false, gateChart = null, gateCur = -1;
+    try {
+      const bin = Uint8Array.from(atob(document.getElementById(cfg.b64Id).textContent.trim()),
+        c=>c.charCodeAt(0));
+      new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("deflate")))
+        .text().then(t=>{ GD = JSON.parse(t); initGate(); if (cfg.onReady) cfg.onReady(); });
+    } catch(e) { if (cfg.onReady) cfg.onReady(); /* 解压失败也放行下一张, 不互相卡死 */ }
+    function zSum(c){ return (c.zt||0)+(c.za||0)+(c.zp||0); }
+    function gOrder(){
+      const idxs = GD.c.map((c,i)=>i);
+      idxs.sort((x,y)=>{
+        const cx = GD.c[x], cy = GD.c[y]; let r;
+        if (gSortKey==="name") r = cx.n<cy.n?-1:cx.n>cy.n?1:0;
+        else if (gSortKey==="zt") r = (cy.zt??-99)-(cx.zt??-99);
+        else if (gSortKey==="za") r = (cy.za??-99)-(cx.za??-99);
+        else if (gSortKey==="zp") r = (cy.zp??-99)-(cx.zp??-99);
+        else if (gSortKey==="tu") r = (cy.tu??-1)-(cx.tu??-1);
+        else if (gSortKey==="am") r = (cy.am??-1)-(cx.am??-1);
+        else r = (cy.v0-cx.v0) || (zSum(cy)-zSum(cx));
+        return gSortAsc ? -r : r;});
+      return idxs;
+    }
+    function fillGateRank(){
+      const el = document.getElementById("cpGate"+cfg.pfx+"Rank"); if(!el) return;
+      const heads = [["name","概念"],["vote","投票"],["zt","票A z"],["za","票B z"],["zp","票C z"],["tu","换手率"],["am","成交额"],["thr","阈值A/B/C"]];
+      const disp = v => v==null?"—":(v/100).toFixed(2);
+      let h = "<table><tr>" + heads.map(([k,t])=>
+        `<th class='num' style="cursor:pointer" data-gk="${k}">${t}${gSortKey===k?(gSortAsc?" ▲":" ▼"):""}</th>`).join("") + "</tr>";
+      for (const i of gOrder()){
+        const c = GD.c[i];
+        h += `<tr class="cpGateRow" data-gi="${i}" style="cursor:pointer"><td>${c.n}</td>` +
+          `<td class='num'>${c.v0}</td><td class='num'>${disp(c.zt)}</td><td class='num'>${disp(c.za)}</td>` +
+          `<td class='num'>${disp(c.zp)}</td><td class='num'>${c.tu==null?"—":(c.tu/10).toFixed(2)+"%"}</td>` +
+          `<td class='num'>${c.am==null?"—":(c.am/10).toFixed(0)+"亿"}</td>` +
+          `<td class='num' style="color:var(--sub)">${(c.th[0]/100).toFixed(2)}/${(c.th[1]/100).toFixed(2)}/${(c.th[2]/100).toFixed(2)}</td></tr>`;
+      }
+      el.innerHTML = h + "</table>";
+      el.querySelectorAll("th[data-gk]").forEach(th => th.onclick = ()=>{
+        const k = th.dataset.gk;
+        if (gSortKey===k) gSortAsc = !gSortAsc; else { gSortKey = k; gSortAsc = false; }
+        fillGateRank(); markGateSel();
+      });
+      el.querySelectorAll(".cpGateRow").forEach(tr => tr.onclick = ()=>drawGate(+tr.dataset.gi));
+    }
+    function markGateSel(){
+      const el = document.getElementById("cpGate"+cfg.pfx+"Rank"); if(!el) return;
+      el.querySelectorAll(".cpGateRow").forEach(tr =>
+        tr.style.background = +tr.dataset.gi===gateCur ? "rgba(91,141,239,.18)" : "");
+      const sel = document.getElementById("cpGate"+cfg.pfx+"Sel");
+      if (sel) sel.value = gateCur;
+    }
+    function drawGate(i){
+      if (!GD) return;
+      gateCur = i;
+      const c = GD.c[i];
+      const VS = GD.vs, dates = GD.d;
+      // MA60: 全长滚动, 暖机段自动用更早价格
+      const prices = c.p.map(v=>v==null?null:v/10);
+      const ma = []; const acc = [];
+      for (let j=0;j<dates.length;j++){
+        const v = prices[j];
+        if (v!=null){ acc.push(v); if (acc.length>60) acc.shift(); }
+        ma.push(acc.length>=60 ? +(acc.reduce((s,x)=>s+x,0)/acc.length).toFixed(4) : null);
+      }
+      // 三票/投票序列从 VS 起存, 对齐全长日期下标
+      const votes = dates.map((d,j)=> j>=VS ? c.v[j-VS] : null);
+      const mSeg = dates.map((d,j)=> j>=VS && votes[j]!=null && votes[j]>=2 && prices[j]!=null ? [d, prices[j]] : [d, null]);
+      const nSeg = dates.map((d,j)=> j>=VS && votes[j]!=null && votes[j]<2 && prices[j]!=null ? [d, prices[j]] : [d, null]);
+      // 门控底色分段
+      const areas = [];
+      let s = -1;
+      const on = j => j>=VS && votes[j]!=null && votes[j]>=2;
+      for (let j=VS;j<=dates.length;j++){
+        const cur = j<dates.length ? on(j) : null;
+        if (j===VS){ s=j; continue; }
+        if (j<dates.length && cur===on(s)) continue;
+        if (on(s)) areas.push([{xAxis:dates[s]},{xAxis:dates[j-1<0?0:j-1]}]);
+        s = j;
+      }
+      const mk = (sel)=>document.getElementById("cpGate"+cfg.pfx+sel);
+      mk("Vote").textContent = c.v0;
+      mk("Vote").style.color = c.v0>=2 ? "var(--up,#e05d5d)" : "var(--dn,#3ba776)";
+      const zf = v => v==null?"—":(v/100).toFixed(2);
+      mk("Zt").textContent = zf(c.zt); mk("Za").textContent = zf(c.za); mk("Zp").textContent = zf(c.zp);
+      mk("Tu").textContent = c.tu==null?"—":(c.tu/10).toFixed(2)+"%";
+      mk("Am").textContent = c.am==null?"—":(c.am/10).toFixed(0)+"亿";
+      mk("Thr").textContent = (c.th[0]/100).toFixed(2)+" / "+(c.th[1]/100).toFixed(2)+" / "+(c.th[2]/100).toFixed(2);
+      const el = mk(""); if(!el) return;
+      el.style.height = "420px";
+      if (!gateChart){ gateChart = echarts.init(el, null, {renderer:"canvas"}); CHARTS.push(gateChart); }
+      else gateChart.resize();
+      const series = [
+        {type:"line",name:"等权指数",data:dates.map((d,j)=>[d,prices[j]]),showSymbol:false,
+         lineStyle:{color:"#5b8def",width:1.4},itemStyle:{color:"#5b8def"},z:5},
+        {type:"line",name:"MA60",data:dates.map((d,j)=>[d,ma[j]]),showSymbol:false,
+         lineStyle:{color:"#d29922",width:1,type:"dashed"},itemStyle:{color:"#d29922"},z:5},
+        {type:"line",name:"可交易时段",data:mSeg,showSymbol:false,connectNulls:false,
+         lineStyle:{color:"#3fb950",width:2.4},itemStyle:{color:"#3fb950"},z:6},
+        {type:"line",name:"空仓时段",data:nSeg,showSymbol:false,connectNulls:false,
+         lineStyle:{color:"#e74c3c",width:2.4},itemStyle:{color:"#e74c3c"},z:6},
+      ];
+      const markAreas = areas.slice(0,400).map(([a,b])=>[
+        {xAxis:a.xAxis,itemStyle:{color:"rgba(63,185,80,.10)"}},
+        {xAxis:b.xAxis,itemStyle:{color:"rgba(63,185,80,.10)"}}]);
+      if (markAreas.length) series[0].markArea = {silent:true,data:markAreas};
+      gateChart.setOption({
+        animation:false,
+        tooltip:{trigger:"axis",formatter(ps){
+          const j = dates.indexOf(ps[0].axisValue);
+          if (j<0) return ps[0].axisValue;
+          const hasG = j>=VS;
+          const st = (name,z,g)=>`<span style="color:${g?"#3fb950":"#e74c3c"}">${hasG?(g?"开":"关"):"—"}</span> z=${hasG&&z!=null?(z/100).toFixed(2):"—"}`;
+          const v = hasG?c.v[j-VS]:null;
+          const fg = hasG?(c.fg?c.fg[j-VS]:0):0;
+          return `<b>${dates[j]}</b> ${hasG?(v>=2?'<span style="color:#3fb950">可交易</span>':'<span style="color:#e74c3c">空仓</span>')+" · 投票 "+v+"/3":""}<br>` +
+            ps.map(p=>p.seriesName+`: ${p.value[1]==null?"—":p.value[1].toFixed(2)}`).join("<br>") + (hasG?"<br>"+
+            st("票A 换手率", c.a[j-VS], (fg&4)) + "<br>" +
+            st("票B 成交额", c.b[j-VS], (fg&2)) + "<br>" +
+            st("票C 价格", c.c[j-VS], (fg&1)):"");
+        }},
+        grid:{left:56,right:20,top:28,bottom:60},
+        xAxis:{type:"category",data:dates,axisLabel:{color:"#8b94a8",fontSize:10}},
+        yAxis:{...BASE_OPT.yAxis, axisLine:{onZero:false}, scale:true, name:"等权指数"},
+        dataZoom:[{type:"inside",startValue:dates[Math.max(0,VS-5)],endValue:dates[dates.length-1]},
+                  {type:"slider",height:18,bottom:8,startValue:dates[Math.max(0,VS-5)],endValue:dates[dates.length-1]}],
+        series,
+      }, true);
+      markGateSel();
+    }
+    function initGate(){
+      const sel = document.getElementById("cpGate"+cfg.pfx+"Sel"); if(!sel) return;
+      GD.c.forEach((c,i)=>{
+        const op = document.createElement("option");
+        op.value = i; op.textContent = c.v0+"票 · "+c.n;
+        sel.appendChild(op);
+      });
+      sel.onchange = ()=>drawGate(+sel.value);
+      fillGateRank();
+      drawGate(0);
+    }
+  }
+  window._setupCpGate = setupGate;   // ⑩ 页复用同一构建器(绑 SC 版; 构建器自解压 b64, 启动时机无关)
 
 // ============ 页签定义 ============
 const PANES = [];
@@ -1150,28 +1299,7 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
       <span>+5%</span>
     </div>
     <div id="cpHeatXAxis" style="position:relative;width:100%;height:16px;margin-top:2px;font-size:10px;color:#8b94a8"></div>
-    <div class="note">固定色标 ±5%（超出饱和在端点色, 悬停显示真实值）；全部 ${P.board.length} 个概念，滚动时按需渲染可见行（画布保持小尺寸，滚动流畅）；点击色块弹出当日成分股明细；空白格 = 当日无数据。曲线仅含近 250 个交易日（更早历史见行情覆盖）。</div></div>
-  ${D.concept_jq && D.concept_jq.ok && D.concept_jq.perf_ok ? `
-  <div class="card"><h3>概念热力图 · 聚宽等权（存档） <span class="tag">行=概念 · 列=交易日 · 每格=成分股等权当日涨幅% · 个股行情日更 · 成分快照冻结于 2026-11-18</span></h3>
-    <div class="note" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
-      <span style="color:var(--sub)">排序</span><span id="cpHeatJqSort"></span>
-      <span style="color:var(--sub)">窗口</span><span id="cpHeatJqWin"></span>
-      <span style="color:var(--sub)">|</span>
-      <label style="cursor:pointer"><input type="checkbox" id="cpHeatJqOnlyNew"> 只看近半年新概念</label>
-      <input id="cpHeatJqQ" placeholder="搜概念名/代码过滤" style="flex:1;min-width:150px;max-width:250px;padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:12px">
-    </div>
-    <div class="heat-scroll" id="cpHeatJqScroll" style="position:relative;width:100%;max-height:780px;overflow-y:auto">
-      <div id="cpHeatJqSpacer" style="position:relative;width:100%">
-        <div id="cpHeatJq" style="position:absolute;left:0;right:0;width:100%"></div>
-      </div>
-    </div>
-    <div style="display:flex;align-items:center;gap:10px;justify-content:center;margin-top:6px;font-size:10px;color:#8b94a8">
-      <span>-5%</span>
-      <span style="display:inline-block;width:220px;height:10px;border-radius:5px;background:linear-gradient(to right,#3ba776,#1e2b25,#161b26,#2b1d1d,#e05d5d)"></span>
-      <span>+5%</span>
-    </div>
-    <div id="cpHeatJqXAxis" style="position:relative;width:100%;height:16px;margin-top:2px;font-size:10px;color:#8b94a8"></div>
-    <div class="note">旧聚宽概念(SC 码)存档版: 成分快照冻结在停抓日(2026-11-18), 概念集合不再新增; 个股行情仍在日更, 等权涨跌每日照常计算。口径=成分股等权日涨跌幅, 与同花顺官方概念指数(上方)口径不同, 概念集合也略有差异。</div></div>` : ""}
+    <div class="note">固定色标 ±5%（超出饱和在端点色, 悬停显示真实值）；全部 ${P.board.length} 个概念，滚动时按需渲染可见行（画布保持小尺寸，滚动流畅）；点击色块弹出当日成分股明细；空白格 = 当日无数据。曲线仅含近 250 个交易日（更早历史见行情覆盖）。聚宽口径的概念板块见「⑩ 概念板块(聚宽)」页。</div></div>
   <div class="card"><h3>概念涨跌幅排行 <span class="tag">按成立日期倒序 · 今日 / 5日 / 20日 · 同花顺概念指数 · 点击行查看成分股</span></h3>
     <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
       <label style="cursor:pointer"><input type="checkbox" id="cpShowStart" checked> 按成立日期排序</label>
@@ -1183,25 +1311,6 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
     <div class="tbl-wrap"><div id="cpRank"></div></div>
     <div class="note">口径: 同花顺官方概念指数当日涨幅（iFinD 导出, scripts/ingest_ths_concept.py 消化, 免现算、含北交所）; "涨/跌"为成分股口径的当日上涨/下跌家数（北交所无聚宽行情不计入）。点击任意概念行弹出成分股明细。
     默认隐藏: 过气事件板(疫情/俄乌/赛事等)、业绩预告期次板(XX预增)、成分&lt;10 只的噪音板${P.n_zero?`、${P.n_zero} 个成分已清零的下架板`:""}。</div></div>
-  ${D.concept_gate && D.concept_gate.ok ? `
-  <div class="card"><h3>概念门控 VOTE2 · 聚宽SC码 <span class="tag">${D.concept_gate.day} · ${D.concept_gate.n} 个概念 · 三票取二 · ${D.concept_gate.n_open} 个门控打开 · 停更提示: SC 概念成分已停抓, 数据截至 parquet 最新日</span></h3>
-    <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
-      <label style="cursor:pointer">概念板块
-        <select id="cpGateSel" style="padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:12px;max-width:280px"></select>
-      </label>
-      <span style="color:var(--sub)">投票 <b id="cpGateVote" style="font-size:15px">—</b></span>
-      <span style="color:var(--sub)">票A 换手 z <b id="cpGateZt">—</b></span>
-      <span style="color:var(--sub)">票B 成交额 z <b id="cpGateZa">—</b></span>
-      <span style="color:var(--sub)">票C 价格 z <b id="cpGateZp">—</b></span>
-      <span style="color:var(--sub)">换手率 <b id="cpGateTu">—</b></span>
-      <span style="color:var(--sub)">成交额 <b id="cpGateAm">—</b></span>
-      <span style="color:var(--sub)">阈值 A/B/C <b id="cpGateThr">—</b></span>
-    </div>
-    <div class="chart" id="cpGate" style="width:100%;height:420px"></div>
-    <div class="note">三票同大盘 vote2: 票A 换手率加速度、票B 成交额加速度 (开/关阈值按概念自适应标定, 见「阈值 A/B/C」, 来源 scripts/calibrate_concept_gate.py, 训练窗 2025-01~2026-06 最大化门控策略 Sharpe)、票C 价格相对 MA60 偏离(成分等权指数); 至少两票=绿底(可交易), 否则红底(空仓)。排行默认按 投票→三票z之和, 点表头改排序列, 点行或下拉切换图表板块。<b>此卡片为旧聚宽口径存档, 每日更新请看下方同花顺版。</b></div>
-    <div class="tbl-wrap"><div id="cpGateRank"></div></div>
-    <textarea id="cpGateB64" style="display:none">__GATE_B64__</textarea>
-  </div>` : ""}
   ${D.concept_gate_ths && D.concept_gate_ths.ok ? `
   <div class="card"><h3>概念门控 VOTE2 · 同花顺 <span class="tag">${D.concept_gate_ths.day} · ${D.concept_gate_ths.n} 个概念 · 三票取二 · ${D.concept_gate_ths.n_open} 个门控打开</span></h3>
     <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
@@ -1217,7 +1326,7 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
       <span style="color:var(--sub)">阈值 A/B/C <b id="cpGateThsThr">—</b></span>
     </div>
     <div class="chart" id="cpGateThs" style="width:100%;height:420px"></div>
-    <div class="note">三票逻辑与聚宽版完全同构, 数据源换成同花顺: 成分=885xxx.TI 周快照(含北交所), 票A/B=中证全指日频聚合的换手率/成交额加速度, <b>票C=THS 官方概念指数</b>(ret_concept, 与同花顺软件同口径)相对 MA60 偏离; 阈值按概念自适应标定(scripts/calibrate_concept_gate_ths.py)。至少两票=绿底(可交易)。排行默认按 投票→三票z之和, 点表头改排序列, 点行或下拉切换图表板块。</div>
+    <div class="note">三票逻辑与聚宽版完全同构, 数据源换成同花顺: 成分=885xxx.TI 周快照(含北交所), 票A/B=中证全指日频聚合的换手率/成交额加速度, <b>票C=THS 官方概念指数</b>(ret_concept, 与同花顺软件同口径)相对 MA60 偏离; 阈值按概念自适应标定(scripts/calibrate_concept_gate_ths.py)。至少两票=绿底(可交易)。排行默认按 投票→三票z之和, 点表头改排序列, 点行或下拉切换图表板块。旧聚宽口径(SC 码)版在「⑩ 概念板块(聚宽)」页。</div>
     <div class="tbl-wrap"><div id="cpGateThsRank"></div></div>
     <textarea id="cpGateThsB64" style="display:none">__GATE_B64_THS__</textarea>
   </div>` : ""}`;
@@ -1233,9 +1342,9 @@ draw(){
 
   const fmt = v => v==null ? "—" : (v>0?"+":"")+v.toFixed(2);   // 热力图 tooltip 与排行表共用
 
-  // ---- 热力图 ×2: 同花顺官方指数(主, 日更) + 聚宽 SC 码等权(存档, 行情止于停抓日) ----
-  // setupCpHeat(数据, DOM 后缀, 下钻回调): 两实例共用同一虚拟化渲染逻辑。
-  // 后缀 "" → cpHeatXxx(同花顺), "Jq" → cpHeatJqXxx(聚宽); drill(code, date) 为色块点击回调。
+  // ---- 热力图: 同花顺官方指数(日更)。聚宽 SC 码等权版在「⑩ 概念板块(聚宽)」 ----
+  // setupCpHeat(数据, DOM 后缀, 下钻回调): 两页签共用同一虚拟化渲染逻辑(见共享工厂)。
+  // 后缀 "" → cpHeatXxx(同花顺, 本页); "Jq" → cpHeatJqXxx(聚宽, ⑩ 页)。
   const HEAT_SORTS = {3:"今日%", 4:"5日%", 5:"20日%", 6:"成员数", "-2":"成立日期"};
   const HEAT_WINS = [10, 20, 60];
   // ---- 虚拟化: 画布只画可见行, 外层容器用占位层撑出全量高度负责滚动 ----
@@ -1401,8 +1510,6 @@ draw(){
     drawCpHeat(true);
   }
   setupCpHeat(P, "", openConceptModal);
-  if (D.concept_jq && D.concept_jq.ok && D.concept_jq.perf_ok) setupCpHeat(D.concept_jq, "Jq",
-    (code, date)=>openConceptModal(code, date, "jq"));   // 下钻走聚宽旧成分表(src=jq)
 
   // 排行表: [code,name,start,r1,r5,r20,成员,涨,跌] 可按列排序, 默认按成立日期倒序(最新在前)
   const cell = v => v==null ? "—" : `<span class="${v>0?"up":v<0?"dn":""}">${fmt(v)}%</span>`;
@@ -1467,7 +1574,7 @@ draw(){
     m.style.display = m.style.display==="flex" ? "none" : "flex";
   };
 
-  // 概念成分股下钻弹窗
+  // 概念成分股下钻弹窗(两个页签共用, 按 src 区分成份来源)
   let modal = document.getElementById("cpModal");
   if (!modal){
     modal = document.createElement("div"); modal.id = "cpModal";
@@ -1483,7 +1590,7 @@ draw(){
   function openConceptModal(code, date, src){
     const list = P.members[code] || [];
     const nm = c => P.stock_names[c] || c;
-    // 聚宽存档图的概念码不在 THS board 里, 两个 board 都查
+    // 聚宽页的概念码不在 THS board 里, 两个 board 都查
     const cname = (P.board.find(r=>r[0]===code) || (D.concept_jq && D.concept_jq.board.find(r=>r[0]===code)) || [])[1] || "";
     // 带日期 = 热力图点击, 服务端现查当日涨跌排行; 不带 = 排行表点击, 用内嵌最新快照
     if (date){
@@ -1493,7 +1600,7 @@ draw(){
       body.innerHTML = `<div class="note">加载中…</div>`;
       modal.style.display = "flex";
       fetch(`/api/jq_extra/concept_members?code=${encodeURIComponent(code)}&date=${date}` +
-            (src ? `&src=${src}` : ""))   // src=jq → 用聚宽旧成分表(存档热力图下钻)
+            (src ? `&src=${src}` : ""))   // src=jq → 用聚宽旧成分表(⑩ 页下钻)
         .then(r=>r.json()).then(d=>{
           if (!d.ok){ body.innerHTML = `<div class="note">${d.error||"查询失败"}</div>`; return; }
           const cell = v => v==null ? `<span style="color:var(--sub)">停牌/无行情</span>`
@@ -1519,160 +1626,255 @@ draw(){
     modal.style.display = "flex";
   }
 
-  // ---- 概念门控 VOTE2 (聚宽SC + 同花顺双卡片, 共用 setupGate) ----
-  // cfg: {data, b64Id, pfx, onReady}  pfx = DOM id 前缀: ""=SC版, "Ths"=同花顺版
-  // onReady: 解压+首图渲染完成后回调 (用于顺序化下一张卡片, 避免并发流解压互杀)
-  function setupGate(cfg){
-    const G = cfg.data;
-    let GD = null, gSortKey = "rank", gSortAsc = false, gateChart = null, gateCur = -1;
-    try {
-      const bin = Uint8Array.from(atob(document.getElementById(cfg.b64Id).textContent.trim()),
-        c=>c.charCodeAt(0));
-      new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("deflate")))
-        .text().then(t=>{ GD = JSON.parse(t); initGate(); if (cfg.onReady) cfg.onReady(); });
-    } catch(e) { if (cfg.onReady) cfg.onReady(); /* 解压失败也放行下一张, 不互相卡死 */ }
-    function zSum(c){ return (c.zt||0)+(c.za||0)+(c.zp||0); }
-    function gOrder(){
-      const idxs = GD.c.map((c,i)=>i);
-      idxs.sort((x,y)=>{
-        const cx = GD.c[x], cy = GD.c[y]; let r;
-        if (gSortKey==="name") r = cx.n<cy.n?-1:cx.n>cy.n?1:0;
-        else if (gSortKey==="zt") r = (cy.zt??-99)-(cx.zt??-99);
-        else if (gSortKey==="za") r = (cy.za??-99)-(cx.za??-99);
-        else if (gSortKey==="zp") r = (cy.zp??-99)-(cx.zp??-99);
-        else if (gSortKey==="tu") r = (cy.tu??-1)-(cx.tu??-1);
-        else if (gSortKey==="am") r = (cy.am??-1)-(cx.am??-1);
-        else r = (cy.v0-cx.v0) || (zSum(cy)-zSum(cx));
-        return gSortAsc ? -r : r;});
-      return idxs;
-    }
-    function fillGateRank(){
-      const el = document.getElementById("cpGate"+cfg.pfx+"Rank"); if(!el) return;
-      const heads = [["name","概念"],["vote","投票"],["zt","票A z"],["za","票B z"],["zp","票C z"],["tu","换手率"],["am","成交额"],["thr","阈值A/B/C"]];
-      const disp = v => v==null?"—":(v/100).toFixed(2);
-      let h = "<table><tr>" + heads.map(([k,t])=>
-        `<th class='num' style="cursor:pointer" data-gk="${k}">${t}${gSortKey===k?(gSortAsc?" ▲":" ▼"):""}</th>`).join("") + "</tr>";
-      for (const i of gOrder()){
-        const c = GD.c[i];
-        h += `<tr class="cpGateRow" data-gi="${i}" style="cursor:pointer"><td>${c.n}</td>` +
-          `<td class='num'>${c.v0}</td><td class='num'>${disp(c.zt)}</td><td class='num'>${disp(c.za)}</td>` +
-          `<td class='num'>${disp(c.zp)}</td><td class='num'>${c.tu==null?"—":(c.tu/10).toFixed(2)+"%"}</td>` +
-          `<td class='num'>${c.am==null?"—":(c.am/10).toFixed(0)+"亿"}</td>` +
-          `<td class='num' style="color:var(--sub)">${(c.th[0]/100).toFixed(2)}/${(c.th[1]/100).toFixed(2)}/${(c.th[2]/100).toFixed(2)}</td></tr>`;
-      }
-      el.innerHTML = h + "</table>";
-      el.querySelectorAll("th[data-gk]").forEach(th => th.onclick = ()=>{
-        const k = th.dataset.gk;
-        if (gSortKey===k) gSortAsc = !gSortAsc; else { gSortKey = k; gSortAsc = false; }
-        fillGateRank(); markGateSel();
-      });
-      el.querySelectorAll(".cpGateRow").forEach(tr => tr.onclick = ()=>drawGate(+tr.dataset.gi));
-    }
-    function markGateSel(){
-      const el = document.getElementById("cpGate"+cfg.pfx+"Rank"); if(!el) return;
-      el.querySelectorAll(".cpGateRow").forEach(tr =>
-        tr.style.background = +tr.dataset.gi===gateCur ? "rgba(91,141,239,.18)" : "");
-      const sel = document.getElementById("cpGate"+cfg.pfx+"Sel");
-      if (sel) sel.value = gateCur;
-    }
-    function drawGate(i){
-      if (!GD) return;
-      gateCur = i;
-      const c = GD.c[i];
-      const VS = GD.vs, dates = GD.d;
-      // MA60: 全长滚动, 暖机段自动用更早价格
-      const prices = c.p.map(v=>v==null?null:v/10);
-      const ma = []; const acc = [];
-      for (let j=0;j<dates.length;j++){
-        const v = prices[j];
-        if (v!=null){ acc.push(v); if (acc.length>60) acc.shift(); }
-        ma.push(acc.length>=60 ? +(acc.reduce((s,x)=>s+x,0)/acc.length).toFixed(4) : null);
-      }
-      // 三票/投票序列从 VS 起存, 对齐全长日期下标
-      const votes = dates.map((d,j)=> j>=VS ? c.v[j-VS] : null);
-      const mSeg = dates.map((d,j)=> j>=VS && votes[j]!=null && votes[j]>=2 && prices[j]!=null ? [d, prices[j]] : [d, null]);
-      const nSeg = dates.map((d,j)=> j>=VS && votes[j]!=null && votes[j]<2 && prices[j]!=null ? [d, prices[j]] : [d, null]);
-      // 门控底色分段
-      const areas = [];
-      let s = -1;
-      const on = j => j>=VS && votes[j]!=null && votes[j]>=2;
-      for (let j=VS;j<=dates.length;j++){
-        const cur = j<dates.length ? on(j) : null;
-        if (j===VS){ s=j; continue; }
-        if (j<dates.length && cur===on(s)) continue;
-        if (on(s)) areas.push([{xAxis:dates[s]},{xAxis:dates[j-1<0?0:j-1]}]);
-        s = j;
-      }
-      const mk = (sel)=>document.getElementById("cpGate"+cfg.pfx+sel);
-      mk("Vote").textContent = c.v0;
-      mk("Vote").style.color = c.v0>=2 ? "var(--up,#e05d5d)" : "var(--dn,#3ba776)";
-      const zf = v => v==null?"—":(v/100).toFixed(2);
-      mk("Zt").textContent = zf(c.zt); mk("Za").textContent = zf(c.za); mk("Zp").textContent = zf(c.zp);
-      mk("Tu").textContent = c.tu==null?"—":(c.tu/10).toFixed(2)+"%";
-      mk("Am").textContent = c.am==null?"—":(c.am/10).toFixed(0)+"亿";
-      mk("Thr").textContent = (c.th[0]/100).toFixed(2)+" / "+(c.th[1]/100).toFixed(2)+" / "+(c.th[2]/100).toFixed(2);
-      const el = mk(""); if(!el) return;
-      el.style.height = "420px";
-      if (!gateChart){ gateChart = echarts.init(el, null, {renderer:"canvas"}); CHARTS.push(gateChart); }
-      else gateChart.resize();
-      const series = [
-        {type:"line",name:"等权指数",data:dates.map((d,j)=>[d,prices[j]]),showSymbol:false,
-         lineStyle:{color:"#5b8def",width:1.4},itemStyle:{color:"#5b8def"},z:5},
-        {type:"line",name:"MA60",data:dates.map((d,j)=>[d,ma[j]]),showSymbol:false,
-         lineStyle:{color:"#d29922",width:1,type:"dashed"},itemStyle:{color:"#d29922"},z:5},
-        {type:"line",name:"可交易时段",data:mSeg,showSymbol:false,connectNulls:false,
-         lineStyle:{color:"#3fb950",width:2.4},itemStyle:{color:"#3fb950"},z:6},
-        {type:"line",name:"空仓时段",data:nSeg,showSymbol:false,connectNulls:false,
-         lineStyle:{color:"#e74c3c",width:2.4},itemStyle:{color:"#e74c3c"},z:6},
-      ];
-      const markAreas = areas.slice(0,400).map(([a,b])=>[
-        {xAxis:a.xAxis,itemStyle:{color:"rgba(63,185,80,.10)"}},
-        {xAxis:b.xAxis,itemStyle:{color:"rgba(63,185,80,.10)"}}]);
-      if (markAreas.length) series[0].markArea = {silent:true,data:markAreas};
-      gateChart.setOption({
-        animation:false,
-        tooltip:{trigger:"axis",formatter(ps){
-          const j = dates.indexOf(ps[0].axisValue);
-          if (j<0) return ps[0].axisValue;
-          const hasG = j>=VS;
-          const st = (name,z,g)=>`<span style="color:${g?"#3fb950":"#e74c3c"}">${hasG?(g?"开":"关"):"—"}</span> z=${hasG&&z!=null?(z/100).toFixed(2):"—"}`;
-          const v = hasG?c.v[j-VS]:null;
-          const fg = hasG?(c.fg?c.fg[j-VS]:0):0;
-          return `<b>${dates[j]}</b> ${hasG?(v>=2?'<span style="color:#3fb950">可交易</span>':'<span style="color:#e74c3c">空仓</span>')+" · 投票 "+v+"/3":""}<br>` +
-            ps.map(p=>p.seriesName+`: ${p.value[1]==null?"—":p.value[1].toFixed(2)}`).join("<br>") + (hasG?"<br>"+
-            st("票A 换手率", c.a[j-VS], (fg&4)) + "<br>" +
-            st("票B 成交额", c.b[j-VS], (fg&2)) + "<br>" +
-            st("票C 价格", c.c[j-VS], (fg&1)):"");
-        }},
-        grid:{left:56,right:20,top:28,bottom:60},
-        xAxis:{type:"category",data:dates,axisLabel:{color:"#8b94a8",fontSize:10}},
-        yAxis:{...BASE_OPT.yAxis, axisLine:{onZero:false}, scale:true, name:"等权指数"},
-        dataZoom:[{type:"inside",startValue:dates[Math.max(0,VS-5)],endValue:dates[dates.length-1]},
-                  {type:"slider",height:18,bottom:8,startValue:dates[Math.max(0,VS-5)],endValue:dates[dates.length-1]}],
-        series,
-      }, true);
-      markGateSel();
-    }
-    function initGate(){
-      const sel = document.getElementById("cpGate"+cfg.pfx+"Sel"); if(!sel) return;
-      GD.c.forEach((c,i)=>{
-        const op = document.createElement("option");
-        op.value = i; op.textContent = c.v0+"票 · "+c.n;
-        sel.appendChild(op);
-      });
-      sel.onchange = ()=>drawGate(+sel.value);
-      fillGateRank();
-      drawGate(0);
-    }
-  }
-  if (D.concept_gate && D.concept_gate.ok) setupGate({data: D.concept_gate, b64Id: "cpGateB64", pfx: "",
-    onReady(){   // SC 卡解压完成后才启动 THS 卡: 两路大 Blob 流解压并发时, Chrome 会让后发起的一路
-                 // Response.stream() 报 "Failed to fetch"; 顺序化后各自成功
-      if (D.concept_gate_ths && D.concept_gate_ths.ok)
-        setupGate({data: D.concept_gate_ths, b64Id: "cpGateThsB64", pfx: "Ths"});
-    }});
-  else if (D.concept_gate_ths && D.concept_gate_ths.ok)
+  // 概念门控 VOTE2 · 同花顺(构建器 setupGate 已提升到顶层, 此处只负责启动 THS 版)
+  if (D.concept_gate_ths && D.concept_gate_ths.ok)
     setupGate({data: D.concept_gate_ths, b64Id: "cpGateThsB64", pfx: "Ths"});
+}});
+
+// ---- ⑩ 概念板块(聚宽) ----
+// 与 ⑨ 页共用同一渲染机械(热力图虚拟化/排行表/门控 setupGate/下钻弹窗)。
+// setupGate 构建器已提升到顶层; 此页以 SC 配置绑定门控, 热力图用聚宽 Jq 后缀 DOM。
+PANES.push({id:"cpjq", name:"⑩ 概念板块(聚宽)", render(){
+  const J = D.concept_jq;
+  if (!J || !J.ok || !J.perf_ok) return `<div class="card">数据未生成。需要旧聚宽概念存量文件:
+    <code>concept_list.csv / concept_members_latest.csv / market_concept_stock_daily.csv</code>。</div>`;
+  let h = `
+  <div class="readings">
+    <div class="reading"><div class="k">概念数量</div><div class="v">${J.n_concepts}</div></div>
+    <div class="reading"><div class="k">行情覆盖</div><div class="v">${J.perf_start} ~ ${J.perf_day} <span style="font-size:11px;color:var(--sub)">(${J.perf_days} 交易日)</span></div></div>
+    <div class="reading"><div class="k">涨跌概念比</div><div class="v">${J.up_ratio}% <span style="font-size:11px;color:var(--sub)">上涨概念占比</span></div></div>
+    <div class="reading"><div class="k">口径</div><div class="v" style="font-size:12px;font-weight:400">成分股等权日涨跌 (SC 码)</div></div>
+  </div>
+  <div class="card"><h3>概念热力图 · 聚宽等权 <span class="tag">行=概念(按所选口径降序) · 列=交易日 · 每格=成分股等权当日涨幅% · 红=涨 绿=跌 · 空白=无数据</span></h3>
+    <div class="note" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <span style="color:var(--sub)">排序</span><span id="cpHeatJqSort"></span>
+      <span style="color:var(--sub)">窗口</span><span id="cpHeatJqWin"></span>
+      <span style="color:var(--sub)">|</span>
+      <label style="cursor:pointer"><input type="checkbox" id="cpHeatJqOnlyNew"> 只看近半年新概念</label>
+      <input id="cpHeatJqQ" placeholder="搜概念名/代码过滤" style="flex:1;min-width:150px;max-width:250px;padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:12px">
+    </div>
+    <div class="heat-scroll" id="cpHeatJqScroll" style="position:relative;width:100%;max-height:780px;overflow-y:auto">
+      <div id="cpHeatJqSpacer" style="position:relative;width:100%">
+        <div id="cpHeatJq" style="position:absolute;left:0;right:0;width:100%"></div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;justify-content:center;margin-top:6px;font-size:10px;color:#8b94a8">
+      <span>-5%</span>
+      <span style="display:inline-block;width:220px;height:10px;border-radius:5px;background:linear-gradient(to right,#3ba776,#1e2b25,#161b26,#2b1d1d,#e05d5d)"></span>
+      <span>+5%</span>
+    </div>
+    <div id="cpHeatJqXAxis" style="position:relative;width:100%;height:16px;margin-top:2px;font-size:10px;color:#8b94a8"></div>
+    <div class="note">旧聚宽概念(SC 码)存档版: 成分快照冻结在停抓日(2026-11-18), 概念集合不再新增; 个股行情仍在日更, 等权涨跌每日照常计算。同花顺官方概念指数口径见「⑨ 概念板块(同花顺)」页。</div></div>
+  ${D.concept_gate && D.concept_gate.ok ? `
+  <div class="card"><h3>概念门控 VOTE2 · 聚宽SC码 <span class="tag">${D.concept_gate.day} · ${D.concept_gate.n} 个概念 · 三票取二 · ${D.concept_gate.n_open} 个门控打开 · 停更提示: SC 概念成分已停抓, 数据截至 parquet 最新日</span></h3>
+    <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <label style="cursor:pointer">概念板块
+        <select id="cpGateSel" style="padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:12px;max-width:280px"></select>
+      </label>
+      <span style="color:var(--sub)">投票 <b id="cpGateVote" style="font-size:15px">—</b></span>
+      <span style="color:var(--sub)">票A 换手 z <b id="cpGateZt">—</b></span>
+      <span style="color:var(--sub)">票B 成交额 z <b id="cpGateZa">—</b></span>
+      <span style="color:var(--sub)">票C 价格 z <b id="cpGateZp">—</b></span>
+      <span style="color:var(--sub)">换手率 <b id="cpGateTu">—</b></span>
+      <span style="color:var(--sub)">成交额 <b id="cpGateAm">—</b></span>
+      <span style="color:var(--sub)">阈值 A/B/C <b id="cpGateThr">—</b></span>
+    </div>
+    <div class="chart" id="cpGate" style="width:100%;height:420px"></div>
+    <div class="note">三票同大盘 vote2: 票A 换手率加速度、票B 成交额加速度 (开/关阈值按概念自适应标定, 见「阈值 A/B/C」, 来源 scripts/calibrate_concept_gate.py, 训练窗 2025-01~2026-06 最大化门控策略 Sharpe)、票C 价格相对 MA60 偏离(成分等权指数); 至少两票=绿底(可交易), 否则红底(空仓)。排行默认按 投票→三票z之和, 点表头改排序列, 点行或下拉切换图表板块。<b>此卡片为旧聚宽口径存档, 每日更新请看⑨页同花顺版。</b></div>
+    <div class="tbl-wrap"><div id="cpGateRank"></div></div>
+    <textarea id="cpGateB64" style="display:none">__GATE_B64__</textarea>
+  </div>` : ""}`;
+  return h;
+},
+draw(){
+  const J = D.concept_jq;
+  if (!J || !J.ok || !J.perf_ok) return;
+  const fmt = v => v==null ? "—" : (v>0?"+":"")+v.toFixed(2);
+  // 热力图虚拟化机械与 ⑨ 页 setupCpHeat 同源(此页绑定聚宽实例)
+  const HEAT_SORTS = {3:"今日%", 4:"5日%", 5:"20日%", 6:"成员数", "-2":"成立日期"};
+  const HEAT_WINS = [10, 20, 60];
+  const ROW_H = 26, HEAT_TOP = 6, HEAT_BOTTOM = 58;
+  const HEAT_VIEW_MAX = 780, HEAT_BUF = 6;
+  window._heatRedraws = window._heatRedraws || [];
+  function setupCpHeatJq(){
+    const heat = {sort: 3, win: 20};
+    let heatChart = null;
+    const heatView = {first: -1};
+    const id = sel => document.getElementById("cpHeatJq" + sel);
+    function heatOrder(){
+      const onlyNew = id("OnlyNew") && id("OnlyNew").checked;
+      const q = (id("Q")?.value || "").trim().toLowerCase();
+      const cutoff = Date.now() - 183 * 864e5;
+      let idx = J.board.map((r,i)=>i).filter(i=>{
+        const r = J.board[i];
+        if (onlyNew && +new Date(r[2]) < cutoff) return false;
+        if (q && !(String(r[1]).toLowerCase().includes(q) || String(r[0]).toLowerCase().includes(q))) return false;
+        return true;});
+      const k = heat.sort;
+      idx.sort((a,b)=>{
+        if (k === -2) return J.board[b][2].localeCompare(J.board[a][2]) || a-b;
+        const va = J.board[a][k], vb = J.board[b][k];
+        return (va==null?1:vb==null?-1:(vb-va)) || a-b;});
+      return idx;
+    }
+    function drawCpHeat(force){
+      const el = id(""); if(!el) return;
+      const sc = id("Scroll");
+      const order = heatOrder();
+      const total = order.length;
+      const fullH = HEAT_TOP + total * ROW_H + HEAT_BOTTOM;
+      const sp = id("Spacer");
+      if (!sp) return;
+      sp.style.height = fullH + "px";
+      const viewH = Math.min(HEAT_VIEW_MAX, fullH);
+      const visRows = Math.max(1, Math.ceil(viewH / ROW_H));
+      const nRows = Math.min(total, visRows + HEAT_BUF * 2);
+      const st = sc ? sc.scrollTop : 0;
+      const topRow = Math.max(0, (st - HEAT_TOP) / ROW_H);
+      let first = Math.max(0, Math.min(Math.floor(topRow) - HEAT_BUF, total - nRows));
+      const rows = order.slice(first, first + nRows).map(i=>J.board[i]);
+      const nD = Math.min(heat.win, J.dates.length);
+      const dates = J.dates.slice(-nD), d0 = J.dates.length - nD;
+      const yCats = rows.map(r=>r[1]);
+      const data = [];
+      rows.forEach((r,y)=>{
+        const cur = J.curve[r[0]] || [];
+        for (let j=0;j<nD;j++){
+          const v = cur[d0+j];
+          if (v!=null) data.push([j, y, v]);
+        }});
+      const sameWindow = (first === heatView.first) && !force;
+      heatView.first = first;
+      el.style.top = (HEAT_TOP + first * ROW_H) + "px";
+      el.style.height = (rows.length * ROW_H) + "px";
+      if (sameWindow) return;
+      if (!heatChart){ heatChart = echarts.init(el, null, {renderer:"canvas"}); CHARTS.push(heatChart); }
+      else heatChart.resize();
+      heatChart.setOption({
+        tooltip:{trigger:"item", confine:true,
+          formatter(ps){
+          const pv = ps; if(!pv || !pv.value) return "";
+          const r = rows[pv.value[1]];
+          const v = pv.value[2];
+          return `<b>${r[0]} ${r[1]}</b> · ${J.dates[d0+pv.value[0]]}<br>` +
+            `当日涨幅 <span class="${v>0?"up":v<0?"dn":""}" style="font-weight:600">${(v>0?"+":"")+v.toFixed(2)}%</span><br>` +
+            `近5日/20日/成员: ${fmt(r[4])}% / ${fmt(r[5])}% / ${r[6]}只` +
+            `<br><span style="color:#8b94a8">点击查看当日成分股</span>`;}},
+        grid:{left:170,right:22,top:0,bottom:0,containLabel:false},
+        xAxis:{type:"category",data:dates,splitArea:{show:true},
+          axisLine:{show:false},axisTick:{show:false},axisLabel:{show:false}},
+        yAxis:{type:"category",data:yCats,inverse:true,
+          axisLine:{show:false},axisTick:{show:false},
+          axisLabel:{color:"#dde3ee",fontSize:12,fontWeight:600,width:158,overflow:"truncate"}},
+        visualMap:{show:false,type:"continuous",min:-5,max:5,
+          inRange:{color:["#3ba776","#1e2b25","#161b26","#2b1d1d","#e05d5d"]}},
+        series:[{type:"heatmap",data,
+          progressive:4000,
+          itemStyle:{borderColor:"#0e1117",borderWidth:1},
+          emphasis:{itemStyle:{borderColor:"#5b8def",borderWidth:1.5,shadowColor:"rgba(91,141,239,.6)",shadowBlur:6}}}]
+      }, true);
+      heatChart.off("click");
+      heatChart.on("click", ps=>{
+        const y = ps.value && ps.value[1];
+        if (y!=null && rows[y]) openCpJqModal(rows[y][0], J.dates[d0 + ps.value[0]]); });
+      const xa = id("XAxis");
+      if (xa){
+        const GL = 170, GR = 22;
+        const step = Math.max(1, Math.ceil(nD / 16));
+        const w = Math.max(0, (xa.clientWidth - GL - GR) / Math.max(1, nD));
+        let hh = `<div style="position:absolute;left:0;top:0;bottom:0;width:${GL}px"></div>`;
+        for (let j = 0; j < nD; j += step){
+          hh += `<div style="position:absolute;top:0;width:${w}px;left:${GL + j * w}px;text-align:center;overflow:visible;white-space:nowrap">${dates[j].slice(5)}</div>`;
+        }
+        xa.innerHTML = hh;
+      }
+    }
+    let heatScrollRaf = 0;
+    const sc = id("Scroll");
+    if (sc && !sc._heatBound){
+      sc._heatBound = true;
+      sc.addEventListener("scroll", ()=>{
+        if (heatScrollRaf) return;
+        heatScrollRaf = requestAnimationFrame(()=>{ heatScrollRaf = 0; drawCpHeat(false); });
+      }, {passive: true});
+    }
+    const sortBox = id("Sort"), winBox = id("Win");
+    const pillCss = on => "padding:2px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--sub);cursor:pointer;font-size:11px" +
+      (on ? ";color:#fff;background:#2563eb;border-color:#2563eb" : "");
+    function syncCtl(){
+      sortBox && sortBox.querySelectorAll("button").forEach(b=>{ b.style.cssText = pillCss(+b.dataset.k === heat.sort); });
+      winBox && winBox.querySelectorAll("button").forEach(b=>{ b.style.cssText = pillCss(+b.dataset.n === heat.win); });
+    }
+    if (sortBox){
+      sortBox.innerHTML = "";
+      Object.entries(HEAT_SORTS).forEach(([k,label])=>{
+        k = +k;
+        const b = document.createElement("button");
+        b.className = "pill"; b.textContent = label; b.dataset.k = k;
+        b.onclick = ()=>{ heat.sort = k; syncCtl(); drawCpHeat(true); };
+        sortBox.appendChild(b);
+      });
+    }
+    if (winBox){
+      winBox.innerHTML = "";
+      HEAT_WINS.forEach(n=>{
+        const b = document.createElement("button");
+        b.className = "pill"; b.textContent = `${n}日`; b.dataset.n = n;
+        b.onclick = ()=>{ heat.win = n; syncCtl(); drawCpHeat(true); };
+        winBox.appendChild(b);
+      });
+    }
+    const chk = id("OnlyNew");
+    if (chk) chk.onchange = ()=>{ if (sc) sc.scrollTop = 0; drawCpHeat(true); };
+    const q = id("Q");
+    if (q){ let t; q.oninput = ()=>{ clearTimeout(t); t = setTimeout(()=>{ if (sc) sc.scrollTop = 0; drawCpHeat(true); }, 250); }; }
+    if (!window._heatResizeBound){
+      window._heatResizeBound = true;
+      let t; window.addEventListener("resize", ()=>{ clearTimeout(t); t = setTimeout(()=>{ (window._heatRedraws||[]).forEach(fn=>fn()); }, 150); });
+    }
+    window._heatRedraws.push(()=>drawCpHeat(true));
+    syncCtl();
+    drawCpHeat(true);
+  }
+  setupCpHeatJq();
+
+  // 概念成分股下钻弹窗: 与⑨页同弹窗壳, 聚宽概念名称查 J.board + 下钻走聚宽旧成分表
+  let modal = document.getElementById("cpModal");
+  if (!modal){
+    modal = document.createElement("div"); modal.id = "cpModal";
+    modal.style.cssText = "display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:99;overflow:auto";
+    modal.innerHTML = `<div style="background:var(--card);border:1px solid var(--bd);border-radius:12px;max-width:760px;width:92%;max-height:80vh;display:flex;flex-direction:column;margin:6vh auto;box-shadow:0 12px 48px rgba(0,0,0,.5)">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bd);position:sticky;top:0;background:var(--card);z-index:1">
+        <b id="cpModalTitle" style="font-size:14px"></b>
+        <button id="cpModalClose" style="background:none;border:none;color:var(--sub);font-size:18px;cursor:pointer">✕</button></div>
+      <div id="cpModalBody" style="overflow:auto;padding:6px 14px 14px"></div></div>`;
+    document.body.appendChild(modal);
+    modal.onclick = e => { if (e.target===modal || e.target.id==="cpModalClose") modal.style.display="none"; };
+  }
+  function openCpJqModal(code, date){
+    const cname = (J.board.find(r=>r[0]===code) || [])[1] || "";
+    const body = document.getElementById("cpModalBody");
+    document.getElementById("cpModalTitle").textContent = `${code} ${cname} · ${date} 成分股涨跌`;
+    body.innerHTML = `<div class="note">加载中…</div>`;
+    modal.style.display = "flex";
+    fetch(`/api/jq_extra/concept_members?code=${encodeURIComponent(code)}&date=${date}&src=jq`)
+      .then(r=>r.json()).then(d=>{
+        if (!d.ok){ body.innerHTML = `<div class="note">${d.error||"查询失败"}</div>`; return; }
+        const cell = v => v==null ? `<span style="color:var(--sub)">停牌/无行情</span>`
+          : `<span class="${v>0?"up":v<0?"dn":""}">${fmt(v)}%</span>`;
+        body.innerHTML =
+          `<table><tr><th style="text-align:center">股票代码</th><th style="text-align:center">股票名称</th><th style="text-align:center">${d.date} 涨跌幅</th></tr>` +
+          d.rows.map(r=>`<tr><td style="text-align:center">${r[0]}</td><td style="text-align:center">${r[1]}</td><td style="text-align:center">${cell(r[2])}</td></tr>`).join("") +
+          `</table>` +
+          `<div class="note">${d.date} 上涨 ${d.up} / 有行情 ${d.n_traded} / 成分 ${d.n_members} 只（成分名单为停抓前快照）</div>`;
+      }).catch(e=>{ body.innerHTML = `<div class="note">请求失败: ${e}</div>`; });
+  }
+
+  // 概念门控 VOTE2 · 聚宽SC: 复用顶层 setupGate 构建器(⑨ 页 draw 已把它挂到 window)
+  if (D.concept_gate && D.concept_gate.ok){
+    const boot = window._setupCpGate;
+    if (boot) boot({data: D.concept_gate, b64Id: "cpGateB64", pfx: ""});
+  }
 }});
 
 // ============ 渲染 ============
