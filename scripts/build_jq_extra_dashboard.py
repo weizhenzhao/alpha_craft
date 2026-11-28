@@ -1012,10 +1012,18 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
       <label style="cursor:pointer"><input type="checkbox" id="cpHeatOnlyNew"> 只看近半年新概念</label>
       <input id="cpHeatQ" placeholder="搜概念名/代码过滤" style="flex:1;min-width:150px;max-width:250px;padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:12px">
     </div>
-    <div class="heat-scroll" style="position:relative;width:100%;max-height:780px;overflow-y:auto;scroll-behavior:smooth">
-      <div id="cpHeat" style="width:100%"></div>
+    <div class="heat-scroll" id="cpHeatScroll" style="position:relative;width:100%;max-height:780px;overflow-y:auto">
+      <div id="cpHeatSpacer" style="position:relative;width:100%">
+        <div id="cpHeat" style="position:absolute;left:0;right:0;width:100%"></div>
+      </div>
     </div>
-    <div class="note">固定色标 ±5%（超出饱和在端点色, 悬停显示真实值）；全部 ${P.board.length} 个概念全量渲染，图内滚动浏览（隐藏滚动条，鼠标悬停图上滚轮即滚）；点击色块弹出当日成分股明细；空白格 = 当日无数据。曲线仅含近 250 个交易日（更早历史见行情覆盖）。</div></div>
+    <div style="display:flex;align-items:center;gap:10px;justify-content:center;margin-top:6px;font-size:10px;color:#8b94a8">
+      <span>-5%</span>
+      <span style="display:inline-block;width:220px;height:10px;border-radius:5px;background:linear-gradient(to right,#3ba776,#1e2b25,#161b26,#2b1d1d,#e05d5d)"></span>
+      <span>+5%</span>
+    </div>
+    <div id="cpHeatXAxis" style="position:relative;width:100%;height:16px;margin-top:2px;font-size:10px;color:#8b94a8"></div>
+    <div class="note">固定色标 ±5%（超出饱和在端点色, 悬停显示真实值）；全部 ${P.board.length} 个概念，滚动时按需渲染可见行（画布保持小尺寸，滚动流畅）；点击色块弹出当日成分股明细；空白格 = 当日无数据。曲线仅含近 250 个交易日（更早历史见行情覆盖）。</div></div>
   <div class="card"><h3>概念涨跌幅排行 <span class="tag">按成立日期倒序 · 今日 / 5日 / 20日 · 同花顺概念指数 · 点击行查看成分股</span></h3>
     <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
       <label style="cursor:pointer"><input type="checkbox" id="cpShowStart" checked> 按成立日期排序</label>
@@ -1060,12 +1068,21 @@ draw(){
 
   // ---- 热力图: 行=概念(降序) × 列=交易日, 每格=同花顺概念指数当日涨幅% ----
   // 数据源与排行表同源: P.board [code,name,start,r1,r5,r20,成员,涨,跌] + P.curve[code][i]
-  const HT_N = 60;                    // 默认行数(排序后前 60), dataZoom 滚动浏览全部
   const heat = {sort: 3, win: 20};    // 默认: 按"今日%"降序 · 近 20 个交易日
   const heatSorts = {3:"今日%", 4:"5日%", 5:"20日%", 6:"成员数", "-2":"成立日期"};
   const heatWins = [10, 20, 60];
-  function cpHeatData(){
-    // 过滤(近半年新概念 + 搜索框) → 排序 → 全量渲染(容器限高+隐藏滚动条, 页面内滚动浏览)
+  let heatChart = null;
+  // ---- 虚拟化: 画布只画可见行, 外层容器用占位层撑出全量高度负责滚动 ----
+  // 背景: 全量 377 行在 Retina 下画布高 19792px, 超过 GPU 纹理上限 16384, 合成器被迫
+  //       切块重光栅化 → 滚动卡顿(主线程 rAF 仍是 60fps, 卡在合成器侧, 难以用 JS 剖析发现)。
+  // 方案: 占位层撑出全量高度(原生滚动条与全量渲染一致); 画布绝对定位到窗口首行的真实坐标,
+  //       高度 = 窗口行数 × 行高(可视行 + 上下缓冲), 只把窗口内的行喂给 ECharts。
+  //       滚动时跨行才重绘, 同窗口内什么都不做 → 画布始终只有 ~1400px 高, 远低于纹理上限。
+  const ROW_H = 26, HEAT_TOP = 6, HEAT_BOTTOM = 58;    // 首行 y 偏移 / 底部留白(x 轴 + 色标已外置, 仅留间距)
+  const HEAT_VIEW_MAX = 780;                            // = .heat-scroll max-height
+  const HEAT_BUF = 6;                                   // 可视区上下各预留的缓冲行数
+  function heatOrder(){
+    // 过滤(近半年新概念 + 搜索框) → 排序, 返回 board 下标有序数组(即热力图自上而下的行序)
     const onlyNew = document.getElementById("cpHeatOnlyNew") && document.getElementById("cpHeatOnlyNew").checked;
     const q = (document.getElementById("cpHeatQ")?.value || "").trim().toLowerCase();
     const cutoff = Date.now() - 183 * 864e5;
@@ -1081,11 +1098,26 @@ draw(){
       return (va==null?1:vb==null?-1:(vb-va)) || a-b;});
     return idx;
   }
-  let heatChart = null;
-  function drawCpHeat(){
+  const heatView = {order: [], first: -1};   // 渲染窗口: 行序 + 窗口首行下标(-1 = 尚未渲染)
+  function drawCpHeat(force){
     const el = document.getElementById("cpHeat"); if(!el) return;
-    const idx = cpHeatData();
-    const rows = idx.map(i=>P.board[i]);
+    const sc = document.getElementById("cpHeatScroll");
+    const order = heatOrder();
+    heatView.order = order;
+    const total = order.length;
+    // ---- 几何: 占位层撑出全量高度(原生滚动条长度与全量渲染一致) ----
+    const fullH = HEAT_TOP + total * ROW_H + HEAT_BOTTOM;   // 全量文档高度(含首尾留白)
+    document.getElementById("cpHeatSpacer").style.height = fullH + "px";
+    const viewH = Math.min(HEAT_VIEW_MAX, fullH);           // 容器实际可视高度
+    const visRows = Math.max(1, Math.ceil(viewH / ROW_H));  // 可视区能容纳的行数
+    const nRows = Math.min(total, visRows + HEAT_BUF * 2);  // 窗口行数 = 可视行 + 上下缓冲
+    // 滚动位置 → 窗口首行。以"缓冲行数"领先滚动, 使可视区上方也保留已渲染的行(向上滚不白屏)
+    const st = sc ? sc.scrollTop : 0;
+    const topRow = Math.max(0, (st - HEAT_TOP) / ROW_H);    // 可视区顶边对应的行号(小数)
+    let first = Math.max(0, Math.min(Math.floor(topRow) - HEAT_BUF, total - nRows));
+    // 画布绝对定位在全量坐标中: 首行的 y = HEAT_TOP + first*ROW_H。滚动容器自己负责滚动,
+    // 画布就像全量渲染时那样"待在原地", 只不过只画了窗口内的行 → 行永远落在正确位置, 无跳变。
+    const rows = order.slice(first, first + nRows).map(i=>P.board[i]);
     const nD = Math.min(heat.win, P.dates.length);
     const dates = P.dates.slice(-nD), d0 = P.dates.length - nD;
     const yCats = rows.map(r=>`${r[0]} ${r[1]}`);
@@ -1097,8 +1129,11 @@ draw(){
         if (v!=null) data.push([j, y, v]);
       }});
     const rich = {n:{color:"#dde3ee",fontSize:12,fontWeight:600}};
-    const fullH = 26 + rows.length * 26 + 68;
-    el.style.height = fullH + "px";   // 图表全量高度; 限高滚动由外层 .heat-scroll 负责
+    const sameWindow = (first === heatView.first) && !force;
+    heatView.first = first;
+    el.style.top = (HEAT_TOP + first * ROW_H) + "px";   // 绝对定位: 画布顶边 = 首行真实位置
+    el.style.height = (rows.length * ROW_H) + "px";
+    if (sameWindow) return;                              // 同一窗口(仅滚动余数变化): 位置不变, 不重绘
     if (!heatChart){ heatChart = echarts.init(el, null, {renderer:"canvas"}); CHARTS.push(heatChart); }
     else heatChart.resize();
     heatChart.setOption({
@@ -1111,18 +1146,14 @@ draw(){
           `当日涨幅 <span class="${v>0?"up":v<0?"dn":""}" style="font-weight:600">${(v>0?"+":"")+v.toFixed(2)}%</span><br>` +
           `近5日/20日/成员: ${fmt(r[4])}% / ${fmt(r[5])}% / ${r[6]}只` +
           `<br><span style="color:#8b94a8">点击查看当日成分股</span>`;}},
-      grid:{left:170,right:22,top:6,bottom:52},
+      grid:{left:170,right:22,top:0,bottom:0,containLabel:false},
       xAxis:{type:"category",data:dates,splitArea:{show:true},
-        axisLine:{show:false},axisTick:{show:false},
-        axisLabel:{color:"#8b94a8",fontSize:10,interval:Math.max(0,Math.ceil(nD/16)-1),formatter:d=>d.slice(5)}},
+        axisLine:{show:false},axisTick:{show:false},axisLabel:{show:false}},
       yAxis:{type:"category",data:yCats,inverse:true,
         axisLine:{show:false},axisTick:{show:false},
         axisLabel:{color:"#dde3ee",fontSize:11,width:158,overflow:"truncate",
           formatter:v=>{const [c,...ns]=v.split(" ");return `{n|${c}} ${ns.join(" ")}`}},rich},
-      visualMap:{
-        type:"continuous",min:-5,max:5,calculable:false,
-        orient:"horizontal",left:"center",bottom:2,itemWidth:11,itemHeight:120,
-        text:["+5%","-5%"],textStyle:{color:"#8b94a8",fontSize:10},
+      visualMap:{show:false,type:"continuous",min:-5,max:5,
         inRange:{color:["#3ba776","#1e2b25","#161b26","#2b1d1d","#e05d5d"]}},
       series:[{type:"heatmap",data,
         progressive:4000,
@@ -1133,6 +1164,27 @@ draw(){
     heatChart.on("click", ps=>{
       const y = ps.value && ps.value[1];
       if (y!=null && rows[y]) openConceptModal(rows[y][0], P.dates[d0 + ps.value[0]]); });
+    // x 轴日期条(独立于画布, 滚动时固定可见): 与画布 grid 同参数, 每列居中一个标签, 抽样显示
+    const xa = document.getElementById("cpHeatXAxis");
+    if (xa){
+      const GL = 170, GR = 22;                            // = grid left/right
+      const step = Math.max(1, Math.ceil(nD / 16));       // 最多约 16 个标签, 与原 axisLabel interval 一致
+      const w = Math.max(0, (xa.clientWidth - GL - GR) / Math.max(1, nD));
+      let hh = `<div style="position:absolute;left:0;top:0;bottom:0;width:${GL}px"></div>`;
+      for (let j = 0; j < nD; j += step){
+        hh += `<div style="position:absolute;top:0;width:${w}px;left:${GL + j * w}px;text-align:center;overflow:visible;white-space:nowrap">${dates[j].slice(5)}</div>`;
+      }
+      xa.innerHTML = hh;
+    }
+  }
+  // 滚动 → 重算窗口。每帧最多算一次; 跨行才重绘, 同窗口内只平移(rAF 级轻量)
+  let heatScrollRaf = 0;
+  function onHeatScroll(){
+    if (heatScrollRaf) return;
+    heatScrollRaf = requestAnimationFrame(()=>{
+      heatScrollRaf = 0;
+      drawCpHeat(false);
+    });
   }
   // 排序/窗口/过滤控件: pill 按钮组, 点击切换后重绘(先清空容器避免重复追加)
   (function initHeatCtl(){
@@ -1145,7 +1197,7 @@ draw(){
         b.className = "pill"; b.textContent = label;
         b.style.cssText = "padding:2px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--sub);cursor:pointer;font-size:11px" +
           (k===heat.sort ? ";color:#fff;background:#2563eb;border-color:#2563eb" : "");
-        b.onclick = ()=>{ heat.sort = k; initHeatCtl(); drawCpHeat(); };
+        b.onclick = ()=>{ heat.sort = k; initHeatCtl(); drawCpHeat(true); };
         sortBox.appendChild(b);
       });
     }
@@ -1157,16 +1209,27 @@ draw(){
         b.className = "pill"; b.textContent = `${n}日`;
         b.style.cssText = "padding:2px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--sub);cursor:pointer;font-size:11px" +
           (n===heat.win ? ";color:#fff;background:#2563eb;border-color:#2563eb" : "");
-        b.onclick = ()=>{ heat.win = n; initHeatCtl(); drawCpHeat(); };
+        b.onclick = ()=>{ heat.win = n; initHeatCtl(); drawCpHeat(true); };
         winBox.appendChild(b);
       });
     }
     const chk = document.getElementById("cpHeatOnlyNew");
-    if (chk && !chk._bound){ chk._bound = true; chk.onchange = drawCpHeat; }
+    if (chk && !chk._bound){ chk._bound = true; chk.onchange = ()=>{ resetHeatScroll(); drawCpHeat(true); }; }
     const q = document.getElementById("cpHeatQ");
-    if (q && !q._bound){ q._bound = true; let t; q.oninput = ()=>{ clearTimeout(t); t = setTimeout(drawCpHeat, 250); }; }
+    if (q && !q._bound){ q._bound = true; let t; q.oninput = ()=>{ clearTimeout(t); t = setTimeout(()=>{ resetHeatScroll(); drawCpHeat(true); }, 250); }; }
   })();
-  drawCpHeat();
+  // 过滤/换排序后回到顶部: 行序变了, 旧滚动位置没有意义
+  function resetHeatScroll(){
+    const sc = document.getElementById("cpHeatScroll");
+    if (sc) sc.scrollTop = 0;
+  }
+  (function initHeatScroll(){
+    const sc = document.getElementById("cpHeatScroll");
+    if (sc && !sc._heatBound){ sc._heatBound = true; sc.addEventListener("scroll", onHeatScroll, {passive: true}); }
+    // 窗口尺寸变化: 画布宽度/x 轴列宽都要重算, 强制重绘(全局 resize 已对实例 resize, 这里补数据层)
+    if (!window._heatResizeBound){ window._heatResizeBound = true; let t; window.addEventListener("resize", ()=>{ clearTimeout(t); t = setTimeout(()=>drawCpHeat(true), 150); }); }
+  })();
+  drawCpHeat(true);
 
   // 排行表: [code,name,start,r1,r5,r20,成员,涨,跌] 可按列排序, 默认按成立日期倒序(最新在前)
   const cell = v => v==null ? "—" : `<span class="${v>0?"up":v<0?"dn":""}">${fmt(v)}%</span>`;
