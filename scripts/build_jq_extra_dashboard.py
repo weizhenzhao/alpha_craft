@@ -1078,7 +1078,7 @@ draw(){
   // 方案: 占位层撑出全量高度(原生滚动条与全量渲染一致); 画布绝对定位到窗口首行的真实坐标,
   //       高度 = 窗口行数 × 行高(可视行 + 上下缓冲), 只把窗口内的行喂给 ECharts。
   //       滚动时跨行才重绘, 同窗口内什么都不做 → 画布始终只有 ~1400px 高, 远低于纹理上限。
-  const ROW_H = 26, HEAT_TOP = 6, HEAT_BOTTOM = 58;    // 首行 y 偏移 / 底部留白(x 轴 + 色标已外置, 仅留间距)
+  const ROW_H = 30, HEAT_TOP = 6, HEAT_BOTTOM = 58;    // 首行 y 偏移 / 底部留白(x 轴 + 色标已外置, 仅留间距); 行高 30 容纳名称+代码双行标签
   const HEAT_VIEW_MAX = 780;                            // = .heat-scroll max-height
   const HEAT_BUF = 6;                                   // 可视区上下各预留的缓冲行数
   function heatOrder(){
@@ -1120,7 +1120,7 @@ draw(){
     const rows = order.slice(first, first + nRows).map(i=>P.board[i]);
     const nD = Math.min(heat.win, P.dates.length);
     const dates = P.dates.slice(-nD), d0 = P.dates.length - nD;
-    const yCats = rows.map(r=>`${r[0]} ${r[1]}`);
+    const yCats = rows.map(r=>`${r[1]}|${r[0]}`);   // "名称|代码", formatter 里拆成两段富文本
     const data = [];   // [xIndex, yIndex, value] 窗口内逐格, null 不入 data(空白格)
     rows.forEach((r,y)=>{
       const cur = P.curve[r[0]] || [];
@@ -1128,7 +1128,6 @@ draw(){
         const v = cur[d0+j];
         if (v!=null) data.push([j, y, v]);
       }});
-    const rich = {n:{color:"#dde3ee",fontSize:12,fontWeight:600}};
     const sameWindow = (first === heatView.first) && !force;
     heatView.first = first;
     el.style.top = (HEAT_TOP + first * ROW_H) + "px";   // 绝对定位: 画布顶边 = 首行真实位置
@@ -1151,8 +1150,13 @@ draw(){
         axisLine:{show:false},axisTick:{show:false},axisLabel:{show:false}},
       yAxis:{type:"category",data:yCats,inverse:true,
         axisLine:{show:false},axisTick:{show:false},
-        axisLabel:{color:"#dde3ee",fontSize:11,width:158,overflow:"truncate",
-          formatter:v=>{const [c,...ns]=v.split(" ");return `{n|${c}} ${ns.join(" ")}`}},rich},
+        axisLabel:{width:158,overflow:"truncate",
+          // "名称|代码" → 名称白色加粗(视觉主角) + 代码灰色小号(辅助), 修复原 {n|...} rich 失效显示花括号的问题
+          formatter:v=>{const [nm,c]=v.split("|");return `{nm|${nm}}\n{cd|${c}}`},
+          rich:{nm:{color:"#dde3ee",fontSize:12,fontWeight:600,lineHeight:15,
+                     width:120,overflow:"truncate"},
+                cd:{color:"#5f6b80",fontSize:9,lineHeight:11}}},
+      },
       visualMap:{show:false,type:"continuous",min:-5,max:5,
         inRange:{color:["#3ba776","#1e2b25","#161b26","#2b1d1d","#e05d5d"]}},
       series:[{type:"heatmap",data,
