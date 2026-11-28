@@ -503,8 +503,12 @@ GATE_WARM = "2024-10-01"    # 价格暖机起点(为 2025-01-02 的 MA60 凑足 
 GATE_VSTART = "2025-01-01"  # 三票/门控展示起点
 
 
-def build_concept_gate() -> dict:
-    """concept_vote2_daily.parquet → 概念三票门控数据(压缩内嵌前端)。
+def build_concept_gate(parquet: str = "concept_vote2_daily.parquet",
+                       thr_csv: str = "concept_gate_thresholds.csv") -> dict:
+    """概念三票门控数据(压缩内嵌前端)。SC 码版与 THS 版共用本函数:
+
+    - SC 版: data/jq_extra/concept_vote2_daily.parquet (默认参数, 聚宽概念码)
+    - THS 版: data/ths_concept/concept_vote2_daily_ths.parquet (885xxx.TI, 票C=官方指数)
 
     rank 直接进 D JSON 供排行表; 序列体积大, 单独 zlib+base64 走 __GATE_B64__ 标记:
       {"d":[日期...], "vs":展示起点下标, "c":[{n,v0,g,zt,za,zp,tu,am,p,v,fg,a,b,c}]}
@@ -514,10 +518,12 @@ def build_concept_gate() -> dict:
     import base64
     import zlib
 
-    path = os.path.join(EXTRA, "concept_vote2_daily.parquet")
+    # 相对路径按项目根(BASE)解析; "xxx.parquet" 裸文件名则按其所在目录(兼容 SC 版旧调用)
+    path = parquet if os.path.isabs(parquet) else (
+        os.path.join(BASE, parquet) if "/" in parquet else os.path.join(EXTRA, parquet))
     if not os.path.exists(path):
         return {"ok": False}
-    thr_p = os.path.join(EXTRA, "concept_gate_thresholds.csv")
+    thr_p = thr_csv if os.path.isabs(thr_csv) else os.path.join(os.path.dirname(path), thr_csv)
     thr_map = {}
     if os.path.exists(thr_p):
         t = pd.read_csv(thr_p, encoding="utf-8-sig")
@@ -597,12 +603,16 @@ def main() -> None:
         "rate": build_link_rate(),
         "const": build_const_change(),
         "concept": build_concept(name_map),
-        "concept_gate": build_concept_gate(),
+        "concept_gate": build_concept_gate(),                                   # SC 码(聚宽)版
+        "concept_gate_ths": build_concept_gate(                                 # 同花顺版(票C=官方指数)
+            "data/ths_concept/concept_vote2_daily_ths.parquet",
+            "concept_gate_thresholds_ths.csv"),
     }
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(HTML_TEMPLATE
                 .replace("__DATA__", json.dumps(data, ensure_ascii=False))
-                .replace("__GATE_B64__", data["concept_gate"].get("b64", "")))
+                .replace("__GATE_B64__", data["concept_gate"].get("b64", ""))
+                .replace("__GATE_B64_THS__", data["concept_gate_ths"].get("b64", "")))
     size = os.path.getsize(OUT) / 1024
     print(f"已生成 {OUT} ({size:.0f} KB)")
 
@@ -1036,7 +1046,7 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
     <div class="note">口径: 同花顺官方概念指数当日涨幅（iFinD 导出, scripts/ingest_ths_concept.py 消化, 免现算、含北交所）; "涨/跌"为成分股口径的当日上涨/下跌家数（北交所无聚宽行情不计入）。点击任意概念行弹出成分股明细。
     默认隐藏: 过气事件板(疫情/俄乌/赛事等)、业绩预告期次板(XX预增)、成分&lt;10 只的噪音板${P.n_zero?`、${P.n_zero} 个成分已清零的下架板`:""}。</div></div>
   ${D.concept_gate && D.concept_gate.ok ? `
-  <div class="card"><h3>概念门控 VOTE2 <span class="tag">${D.concept_gate.day} · ${D.concept_gate.n} 个概念 · 三票取二 · ${D.concept_gate.n_open} 个门控打开</span></h3>
+  <div class="card"><h3>概念门控 VOTE2 · 聚宽SC码 <span class="tag">${D.concept_gate.day} · ${D.concept_gate.n} 个概念 · 三票取二 · ${D.concept_gate.n_open} 个门控打开 · 停更提示: SC 概念成分已停抓, 数据截至 parquet 最新日</span></h3>
     <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
       <label style="cursor:pointer">概念板块
         <select id="cpGateSel" style="padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:12px;max-width:280px"></select>
@@ -1050,9 +1060,28 @@ PANES.push({id:"cp", name:"⑨ 概念板块(同花顺)", render(){
       <span style="color:var(--sub)">阈值 A/B/C <b id="cpGateThr">—</b></span>
     </div>
     <div class="chart" id="cpGate" style="width:100%;height:420px"></div>
-    <div class="note">三票同大盘 vote2: 票A 换手率加速度、票B 成交额加速度 (开/关阈值按概念自适应标定, 见「阈值 A/B/C」, 来源 scripts/calibrate_concept_gate.py, 训练窗 2025-01~2026-06 最大化门控策略 Sharpe)、票C 价格相对 MA60 偏离; 至少两票=绿底(可交易), 否则红底(空仓)。排行默认按 投票→三票z之和, 点表头改排序列, 点行或下拉切换图表板块。</div>
+    <div class="note">三票同大盘 vote2: 票A 换手率加速度、票B 成交额加速度 (开/关阈值按概念自适应标定, 见「阈值 A/B/C」, 来源 scripts/calibrate_concept_gate.py, 训练窗 2025-01~2026-06 最大化门控策略 Sharpe)、票C 价格相对 MA60 偏离(成分等权指数); 至少两票=绿底(可交易), 否则红底(空仓)。排行默认按 投票→三票z之和, 点表头改排序列, 点行或下拉切换图表板块。<b>此卡片为旧聚宽口径存档, 每日更新请看下方同花顺版。</b></div>
     <div class="tbl-wrap"><div id="cpGateRank"></div></div>
     <textarea id="cpGateB64" style="display:none">__GATE_B64__</textarea>
+  </div>` : ""}
+  ${D.concept_gate_ths && D.concept_gate_ths.ok ? `
+  <div class="card"><h3>概念门控 VOTE2 · 同花顺 <span class="tag">${D.concept_gate_ths.day} · ${D.concept_gate_ths.n} 个概念 · 三票取二 · ${D.concept_gate_ths.n_open} 个门控打开</span></h3>
+    <div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <label style="cursor:pointer">概念板块
+        <select id="cpGateThsSel" style="padding:3px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:12px;max-width:280px"></select>
+      </label>
+      <span style="color:var(--sub)">投票 <b id="cpGateThsVote" style="font-size:15px">—</b></span>
+      <span style="color:var(--sub)">票A 换手 z <b id="cpGateThsZt">—</b></span>
+      <span style="color:var(--sub)">票B 成交额 z <b id="cpGateThsZa">—</b></span>
+      <span style="color:var(--sub)">票C 价格 z <b id="cpGateThsZp">—</b></span>
+      <span style="color:var(--sub)">换手率 <b id="cpGateThsTu">—</b></span>
+      <span style="color:var(--sub)">成交额 <b id="cpGateThsAm">—</b></span>
+      <span style="color:var(--sub)">阈值 A/B/C <b id="cpGateThsThr">—</b></span>
+    </div>
+    <div class="chart" id="cpGateThs" style="width:100%;height:420px"></div>
+    <div class="note">三票逻辑与聚宽版完全同构, 数据源换成同花顺: 成分=885xxx.TI 周快照(含北交所), 票A/B=中证全指日频聚合的换手率/成交额加速度, <b>票C=THS 官方概念指数</b>(ret_concept, 与同花顺软件同口径)相对 MA60 偏离; 阈值按概念自适应标定(scripts/calibrate_concept_gate_ths.py)。至少两票=绿底(可交易)。排行默认按 投票→三票z之和, 点表头改排序列, 点行或下拉切换图表板块。</div>
+    <div class="tbl-wrap"><div id="cpGateThsRank"></div></div>
+    <textarea id="cpGateThsB64" style="display:none">__GATE_B64_THS__</textarea>
   </div>` : ""}`;
   } else {
     h += `<div class="card"><h3>板块涨跌幅</h3><div class="note">
@@ -1342,18 +1371,19 @@ draw(){
     modal.style.display = "flex";
   }
 
-  // ---- 概念门控 VOTE2: 下拉选板块, 等权指数 + MA60 + 门控底色, 排名表 ----
-  if (D.concept_gate && D.concept_gate.ok){
-    const G = D.concept_gate;
-    let GD = null;
+  // ---- 概念门控 VOTE2 (聚宽SC + 同花顺双卡片, 共用 setupGate) ----
+  // cfg: {data, b64Id, pfx, onReady}  pfx = DOM id 前缀: ""=SC版, "Ths"=同花顺版
+  // onReady: 解压+首图渲染完成后回调 (用于顺序化下一张卡片, 避免并发流解压互杀)
+  function setupGate(cfg){
+    const G = cfg.data;
+    let GD = null, gSortKey = "rank", gSortAsc = false, gateChart = null, gateCur = -1;
     try {
-      const bin = Uint8Array.from(atob(document.getElementById("cpGateB64").textContent.trim()),
+      const bin = Uint8Array.from(atob(document.getElementById(cfg.b64Id).textContent.trim()),
         c=>c.charCodeAt(0));
       new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("deflate")))
-        .text().then(t=>{ GD = JSON.parse(t); initGate(); });
-    } catch(e) { /* DecompressionStream 不可用时静默 */ }
+        .text().then(t=>{ GD = JSON.parse(t); initGate(); if (cfg.onReady) cfg.onReady(); });
+    } catch(e) { if (cfg.onReady) cfg.onReady(); /* 解压失败也放行下一张, 不互相卡死 */ }
     function zSum(c){ return (c.zt||0)+(c.za||0)+(c.zp||0); }
-    let gSortKey = "rank", gSortAsc = false;
     function gOrder(){
       const idxs = GD.c.map((c,i)=>i);
       idxs.sort((x,y)=>{
@@ -1369,7 +1399,7 @@ draw(){
       return idxs;
     }
     function fillGateRank(){
-      const el = document.getElementById("cpGateRank"); if(!el) return;
+      const el = document.getElementById("cpGate"+cfg.pfx+"Rank"); if(!el) return;
       const heads = [["name","概念"],["vote","投票"],["zt","票A z"],["za","票B z"],["zp","票C z"],["tu","换手率"],["am","成交额"],["thr","阈值A/B/C"]];
       const disp = v => v==null?"—":(v/100).toFixed(2);
       let h = "<table><tr>" + heads.map(([k,t])=>
@@ -1390,12 +1420,11 @@ draw(){
       });
       el.querySelectorAll(".cpGateRow").forEach(tr => tr.onclick = ()=>drawGate(+tr.dataset.gi));
     }
-    let gateChart = null, gateCur = -1;
     function markGateSel(){
-      const el = document.getElementById("cpGateRank"); if(!el) return;
+      const el = document.getElementById("cpGate"+cfg.pfx+"Rank"); if(!el) return;
       el.querySelectorAll(".cpGateRow").forEach(tr =>
         tr.style.background = +tr.dataset.gi===gateCur ? "rgba(91,141,239,.18)" : "");
-      const sel = document.getElementById("cpGateSel");
+      const sel = document.getElementById("cpGate"+cfg.pfx+"Sel");
       if (sel) sel.value = gateCur;
     }
     function drawGate(i){
@@ -1426,15 +1455,15 @@ draw(){
         if (on(s)) areas.push([{xAxis:dates[s]},{xAxis:dates[j-1<0?0:j-1]}]);
         s = j;
       }
-      const mk = (sel)=>document.getElementById(sel);
-      mk("cpGateVote").textContent = c.v0;
-      mk("cpGateVote").style.color = c.v0>=2 ? "var(--up,#e05d5d)" : "var(--dn,#3ba776)";
+      const mk = (sel)=>document.getElementById("cpGate"+cfg.pfx+sel);
+      mk("Vote").textContent = c.v0;
+      mk("Vote").style.color = c.v0>=2 ? "var(--up,#e05d5d)" : "var(--dn,#3ba776)";
       const zf = v => v==null?"—":(v/100).toFixed(2);
-      mk("cpGateZt").textContent = zf(c.zt); mk("cpGateZa").textContent = zf(c.za); mk("cpGateZp").textContent = zf(c.zp);
-      mk("cpGateTu").textContent = c.tu==null?"—":(c.tu/10).toFixed(2)+"%";
-      mk("cpGateAm").textContent = c.am==null?"—":(c.am/10).toFixed(0)+"亿";
-      mk("cpGateThr").textContent = (c.th[0]/100).toFixed(2)+" / "+(c.th[1]/100).toFixed(2)+" / "+(c.th[2]/100).toFixed(2);
-      const el = mk("cpGate"); if(!el) return;
+      mk("Zt").textContent = zf(c.zt); mk("Za").textContent = zf(c.za); mk("Zp").textContent = zf(c.zp);
+      mk("Tu").textContent = c.tu==null?"—":(c.tu/10).toFixed(2)+"%";
+      mk("Am").textContent = c.am==null?"—":(c.am/10).toFixed(0)+"亿";
+      mk("Thr").textContent = (c.th[0]/100).toFixed(2)+" / "+(c.th[1]/100).toFixed(2)+" / "+(c.th[2]/100).toFixed(2);
+      const el = mk(""); if(!el) return;
       el.style.height = "420px";
       if (!gateChart){ gateChart = echarts.init(el, null, {renderer:"canvas"}); CHARTS.push(gateChart); }
       else gateChart.resize();
@@ -1477,7 +1506,7 @@ draw(){
       markGateSel();
     }
     function initGate(){
-      const sel = document.getElementById("cpGateSel"); if(!sel) return;
+      const sel = document.getElementById("cpGate"+cfg.pfx+"Sel"); if(!sel) return;
       GD.c.forEach((c,i)=>{
         const op = document.createElement("option");
         op.value = i; op.textContent = c.v0+"票 · "+c.n;
@@ -1488,6 +1517,14 @@ draw(){
       drawGate(0);
     }
   }
+  if (D.concept_gate && D.concept_gate.ok) setupGate({data: D.concept_gate, b64Id: "cpGateB64", pfx: "",
+    onReady(){   // SC 卡解压完成后才启动 THS 卡: 两路大 Blob 流解压并发时, Chrome 会让后发起的一路
+                 // Response.stream() 报 "Failed to fetch"; 顺序化后各自成功
+      if (D.concept_gate_ths && D.concept_gate_ths.ok)
+        setupGate({data: D.concept_gate_ths, b64Id: "cpGateThsB64", pfx: "Ths"});
+    }});
+  else if (D.concept_gate_ths && D.concept_gate_ths.ok)
+    setupGate({data: D.concept_gate_ths, b64Id: "cpGateThsB64", pfx: "Ths"});
 }});
 
 // ============ 渲染 ============
