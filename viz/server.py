@@ -11,15 +11,17 @@ alpha 因子可视化后端：单文件 http.server，无第三方依赖。
 - GET /api/stock_kline?index=&code=&days= -> 单只股票 K线+成交量+MACD(DIF/DEA)
 - GET /api/update_data?index=csi300  -> 后台触发该 universe 9 步更新流水线（含大盘择时）
 - GET /api/update_status            -> 查询更新流水线进度
+- GET /api/report_json?src=...      -> 从报表 HTML 抽取内嵌 JSON（基本面/宏观/择时/回测等）
 """
 import json
 import os
+import re
 import sys
 import gzip
 import subprocess
 import threading
 import datetime
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import pandas as pd
 import numpy as np
@@ -676,25 +678,68 @@ def get_shap(index, hold_date, model=None):
 
 
 _KLINE_CACHE = {}
-def get_stock_kline(index, code, days):
-    """读取行情 CSV，返回单只股票近 N 个交易日的 K 线 + 成交量 + MACD(DIF/DEA/柱)。
-    行情路径与 factor_predict 一致：data/{u}_jq/{u}_jq_stock_daily.csv。
-    MACD 用 pandas ewm(adjust=False) 计算，与同花顺/通达信一致。"""
-    path = os.path.join(ROOT, "data", f"{index}_jq", f"{index}_jq_stock_daily.csv")
-    if not os.path.exists(path):
-        return {"error": "no quote csv", "path": path}
-    if index not in _KLINE_CACHE:
-        cols = ["代码", "简称", "dt", "开盘价(元)", "最高价(元)", "最低价(元)", "收盘价(元)", "成交量(万股)"]
-        df = pd.read_csv(path, usecols=cols, encoding="utf-8-sig")
-        df["dt"] = pd.to_datetime(df["dt"].astype(str).str[:10])
-        df = df.sort_values(["代码", "dt"]).reset_index(drop=True)
-        _KLINE_CACHE[index] = df
-    df = _KLINE_CACHE[index]
-    sub = df[df["代码"].astype(str) == str(code)].copy()
+_KLINE_LOCK = threading.Lock()
+_KLINE_PARQUET_MIN_BYTES = 50 * 1024 * 1024    # 超过此大小的行情 CSV 走 parquet 缓存 (全A 5.6GB: 55s → 1.3s)
+
+
+def _kline_df_for(key: str, path: str):
+    """取行情表缓存（线程安全）: 命中直接返回; 未命中则加锁加载, 防止多线程并发重复读同一个几 GB 的 CSV."""
+    df = _KLINE_CACHE.get(key)
+    if df is not None:
+        return df
+    with _KLINE_LOCK:
+        df = _KLINE_CACHE.get(key)       # 双重检查: 等锁期间可能已被别的线程加载好
+        if df is None:
+            df = _load_kline_df(path)
+            _KLINE_CACHE[key] = df
+    return df
+
+
+def _kline_parquet_path(path: str) -> str:
+    return path + ".kline.parquet"
+
+
+def _load_kline_df(path):
+    """读取行情 CSV → 仅保留 K 线所需列, 并新增 code6 (6 位纯数字代码) 便于匹配.
+
+    日期列兼容 'dt' (行情主列) 与 '时间' 两种命名.
+    大文件 (全 A 股, 5.6GB / 1700 万行) 首次抽取后存成 parquet 旁路缓存 {csv}.kline.parquet,
+    之后按源 CSV 的 mtime 自动失效重建; 加载时间 55s → ~1.3s."""
+    hdr = pd.read_csv(path, nrows=0, encoding="utf-8-sig").columns
+    date_col = "dt" if "dt" in hdr else "时间"
+    cols = ["代码", "简称", date_col, "开盘价(元)", "最高价(元)", "最低价(元)", "收盘价(元)", "成交量(万股)"]
+    src_mtime = os.path.getmtime(path)
+    pq = _kline_parquet_path(path)
+    use_pq = os.path.getsize(path) >= _KLINE_PARQUET_MIN_BYTES
+    if use_pq and os.path.exists(pq) and os.path.getmtime(pq) >= src_mtime:
+        try:
+            df = pd.read_parquet(pq)
+        except Exception:
+            df = None
+        if df is not None:
+            return df
+    df = pd.read_csv(path, usecols=cols, encoding="utf-8-sig", dtype={"代码": "string", "简称": "string"})
+    df = df.rename(columns={date_col: "dt"})
+    df["dt"] = pd.to_datetime(df["dt"].astype(str).str[:10])
+    df["code6"] = df["代码"].astype(str).str[:6]
+    df = df.sort_values(["代码", "dt"]).reset_index(drop=True)
+    if use_pq:
+        try:
+            df.to_parquet(pq, index=False, compression="zstd")
+        except Exception as e:      # 缓存写失败不影响服务, 下次再试
+            print(f"[kline] parquet 缓存写入失败 {pq}: {e}")
+    return df
+
+
+def _kline_from_df(df, code, days, index):
+    """从行情表中取单只股票近 N 日 → K线 + 成交量 + MACD. 找不到返回 None."""
+    code = str(code)
+    sub = df[(df["code6"] == code[:6])].copy()
     if len(sub) == 0:
-        return {"error": "stock not found", "code": code, "index": index}
+        return None
     sub = sub.sort_values("dt").tail(int(days)).reset_index(drop=True)
     close = sub["收盘价(元)"].astype(float)
+    # MACD 用 pandas ewm(adjust=False) 计算, 与同花顺/通达信一致
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     dif = ema12 - ema26
@@ -721,9 +766,32 @@ def get_stock_kline(index, code, days):
             "bar": round(float(bar.iloc[i]), 4),
         })
     return {
-        "code": str(code), "name": name, "index": index, "days": int(days),
+        "code": code, "name": name, "index": index, "days": int(days),
         "kline": kline, "macd": macd,
     }
+
+
+def get_stock_kline(index, code, days):
+    """返回单只股票近 N 个交易日的 K 线 + 成交量 + MACD(DIF/DEA/柱)。
+
+    先查当前股票池 data/{index}_jq/{index}_jq_stock_daily.csv；池内没有（如同花顺概念票不在沪深300 里）
+    则回退到全 A 股 data/csi_all_jq/csi_all_jq_stock_daily.csv。
+    代码按 6 位纯数字匹配（行情文件里是 000001.SZ 这类带后缀格式）。
+    MACD 用 pandas ewm(adjust=False) 计算，与同花顺/通达信一致。"""
+    path = os.path.join(ROOT, "data", f"{index}_jq", f"{index}_jq_stock_daily.csv")
+    if os.path.exists(path):
+        res = _kline_from_df(_kline_df_for(index, path), code, days, index)
+        if res is not None:
+            return res
+    # 回退: 全 A 股行情
+    all_path = os.path.join(ROOT, "data", "csi_all_jq", "csi_all_jq_stock_daily.csv")
+    if not os.path.exists(all_path):
+        return {"error": "stock not found", "code": code, "index": index,
+                "hint": f"{path} 与全A行情均无此股票"}
+    res = _kline_from_df(_kline_df_for("csi_all", all_path), code, days, "csi_all")
+    if res is None:
+        return {"error": "stock not found", "code": code, "index": index}
+    return res
 
 
 _PRED_CACHE = {}
@@ -956,6 +1024,7 @@ def _update_pipeline(index: str):
     global _SUMMARY
     _PRED_CACHE.pop(index, None)
     _KLINE_CACHE.pop(index, None)
+    _KLINE_CACHE.pop("csi_all", None)   # 全 A 回退源也可能被 csi_all 流水线重写
     _PARQUETS.pop(index, None)   # parquet 已被重写，强制下次重载（mtime 检测也会兜底）
     _DATES_CACHE.pop(index, None)
     _SUMMARY = None
@@ -1159,6 +1228,30 @@ def bt_report_status() -> dict:
         return dict(_BT_JOB, log=_tail(_BT_JOB["log"], 60))
 
 
+def pipeline_run(mode: str) -> dict:
+    if mode not in ("daily", "buy", "sell", "status", "ping", "test_order"):
+        return {"ok": False, "error": f"未知 mode: {mode}"}
+    with _LIVE_LOCK:
+        if _LIVE_JOB["running"]:
+            return {"ok": False, "busy": True, "mode": _LIVE_JOB["mode"]}
+    threading.Thread(target=_run_pipeline_job, args=(mode,), daemon=True).start()
+    return {"ok": True, "started": True, "mode": mode}
+
+
+def kill_switch(set_to: str | None) -> dict:
+    os.makedirs(os.path.dirname(KILL_SWITCH), exist_ok=True)
+    if set_to is None:
+        on = os.path.isfile(KILL_SWITCH) and open(KILL_SWITCH, encoding="utf-8").read().strip() == "0"
+        return {"on": on}
+    if set_to not in ("0", "1"):
+        return {"ok": False, "error": "set 只能是 0(急停) 或 1(恢复)"}
+    with open(KILL_SWITCH, "w", encoding="utf-8") as f:
+        f.write(set_to)
+    on = set_to == "0"
+    _pipeline_log(f"急停开关 → {'开（不下单）' if on else '关（恢复自动）'}（viz 触发）")
+    return {"ok": True, "on": on}
+
+
 # ---------------------------------------------------------------------------
 # 市场雷达（JQ 扩展数据集）刷新（viz「市场雷达」页）
 #   GET /api/jq_extra/refresh -> 后台线程跑 fetch_jq_extra.py 增量 + build_jq_extra_dashboard.py
@@ -1232,6 +1325,65 @@ def jq_extra_refresh() -> dict:
 def jq_extra_status() -> dict:
     with _JQX_LOCK:
         return dict(_JQX_JOB, log=_tail(_JQX_JOB["log"], 60))
+
+
+# ---------------------------------------------------------------------------
+# THS 竞价选股每日明细页（进攻池 × 反转 · 严格Top5 · 高开>1%才买）
+#   GET /api/ths_auction/dates   -> 可用日期列表
+#   GET /api/ths_auction/day?date=YYYY-MM-DD -> 当日选股 + 因子 + 模型信息
+#   GET /api/ths_auction/summary -> 回测汇总 + 资金曲线 + 逐次重训因子名单
+# 产物: data/jq_extra/ths_auction_detail.json（export_ths_auction_detail.py 生成）
+# ---------------------------------------------------------------------------
+_THS_AUC_CACHE: dict = {"mtime": None, "data": None}
+
+
+def _ths_auc_data() -> dict | None:
+    path = os.path.join(ROOT, "data", "jq_extra", "ths_auction_detail.json")
+    if not os.path.exists(path):
+        return None
+    mt = os.path.getmtime(path)
+    if _THS_AUC_CACHE["data"] is None or _THS_AUC_CACHE["mtime"] != mt:
+        with open(path, encoding="utf-8") as f:
+            _THS_AUC_CACHE["data"] = json.load(f)
+        _THS_AUC_CACHE["mtime"] = mt
+    return _THS_AUC_CACHE["data"]
+
+
+def ths_auction_dates() -> dict:
+    d = _ths_auc_data()
+    if d is None:
+        return {"error": "no ths_auction_detail.json (先跑 scripts/export_ths_auction_detail.py)"}
+    days = d.get("days") or []
+    return {"dates": [x["date"] for x in days], "summary": d.get("summary", {})}
+
+
+def ths_auction_day(date: str) -> dict:
+    d = _ths_auc_data()
+    if d is None:
+        return {"error": "no ths_auction_detail.json"}
+    days = d.get("days") or []
+    rec = next((x for x in days if x["date"] == date), None)
+    if rec is None:
+        return {"error": f"no detail for {date}"}
+    rec = dict(rec)
+    # 附上当日模型的三道闸信息（如有）
+    md = rec.get("model_date")
+    models = d.get("models") or []
+    mi = next((x for x in models if x.get("model_date") == md), None)
+    if mi:
+        rec["model_info"] = {k: mi.get(k) for k in
+                             ("model_date", "train_days", "train_rows", "n_g1", "n_g2", "n_g3",
+                              "factors", "weights", "intercept")}
+    rec["factor_desc"] = d.get("factor_desc", {})
+    return rec
+
+
+def ths_auction_summary() -> dict:
+    d = _ths_auc_data()
+    if d is None:
+        return {"error": "no ths_auction_detail.json"}
+    return {"summary": d.get("summary", {}), "models": d.get("models", []),
+            "factor_desc": d.get("factor_desc", {})}
 
 
 _CONCEPT_MEMBERS_CACHE: dict = {"path": None, "mtime": None, "df": None}
@@ -1334,30 +1486,6 @@ def concept_members_on_date(code: str, date: str, src: str = "") -> dict:
     return {"ok": True, "date": str(day.date()), "code": code,
             "n_members": len(members), "n_traded": sum(1 for r in rows if r[2] is not None),
             "up": up, "rows": rows}
-
-
-def pipeline_run(mode: str) -> dict:
-    if mode not in ("daily", "buy", "sell", "status", "ping", "test_order"):
-        return {"ok": False, "error": f"未知 mode: {mode}"}
-    with _LIVE_LOCK:
-        if _LIVE_JOB["running"]:
-            return {"ok": False, "busy": True, "mode": _LIVE_JOB["mode"]}
-    threading.Thread(target=_run_pipeline_job, args=(mode,), daemon=True).start()
-    return {"ok": True, "started": True, "mode": mode}
-
-
-def kill_switch(set_to: str | None) -> dict:
-    os.makedirs(os.path.dirname(KILL_SWITCH), exist_ok=True)
-    if set_to is None:
-        on = os.path.isfile(KILL_SWITCH) and open(KILL_SWITCH, encoding="utf-8").read().strip() == "0"
-        return {"on": on}
-    if set_to not in ("0", "1"):
-        return {"ok": False, "error": "set 只能是 0(急停) 或 1(恢复)"}
-    with open(KILL_SWITCH, "w", encoding="utf-8") as f:
-        f.write(set_to)
-    on = set_to == "0"
-    _pipeline_log(f"急停开关 → {'开（不下单）' if on else '关（恢复自动）'}（viz 触发）")
-    return {"ok": True, "on": on}
 
 
 def start_update(index: str) -> dict:
@@ -1578,10 +1706,39 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(bt_report_regen(idx))
             elif p == "/api/bt_report/status":
                 self._json(bt_report_status())
+            elif p == "/api/report_json":
+                from viz_report_extract import extract_report_json
+                src = q.get("src", [""])[0]
+                index = q.get("index", ["csi300"])[0]
+                universe = q.get("universe", [index])[0]
+                ok, data = extract_report_json(src, index=index, universe=universe)
+                if ok:
+                    self._json(data)
+                else:
+                    self._json({"error": data}, code=404)
             elif p == "/api/jq_extra/refresh":
                 self._json(jq_extra_refresh())
             elif p == "/api/jq_extra/status":
                 self._json(jq_extra_status())
+            elif p == "/api/ths_auction/dates":
+                self._json(ths_auction_dates())
+            elif p == "/api/ths_auction/day":
+                self._json(ths_auction_day(q.get("date", [""])[0]))
+            elif p == "/api/ths_auction/summary":
+                self._json(ths_auction_summary())
+            elif p == "/api/ths_auction/minute_kline":
+                # 分钟级 K 线 + 下单点标注: ?code=000001&date=YYYY-MM-DD(信号日)&days=5
+                from minute_kline import find_stock_minutes
+                code6 = re.sub(r"\D", "", q.get("code", [""])[0])[:6]
+                sig = q.get("date", [""])[0]
+                ndays = int(q.get("days", ["5"])[0])
+                # 池归属: 依次试 csi300/500/1000 + minute_extra(散抓), 命中即用
+                res = find_stock_minutes(code6, sig, ndays)
+                if res:
+                    self._json(res)
+                else:
+                    self._json({"error": f"无 {code6} 在 {sig} 前后的分钟数据 (覆盖范围见 minute_csi*)"},
+                               code=404)
             elif p == "/api/jq_extra/concept_members":
                 # 市场雷达热力图下钻: ?code=SCxxxx&date=YYYY-MM-DD(缺省=最新交易日)
                 # src=jq → 聚宽旧成分表(存档热力图下钻), 缺省 = 同花顺成分
@@ -1633,7 +1790,13 @@ def main():
     print(f"  更新流水线 python: {_PY}")
     # 后台预热 parquet（不阻塞主循环；首个请求若未热则仍会触发加载，但通常预热先完成）
     threading.Thread(target=_prewarm_parquets, daemon=True).start()
-    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    # 多线程 + 大 backlog: 浏览器会并发加载几十个 ES 模块 / 并发请求多个 API。
+    # 单线程 HTTPServer 下任一慢请求(加载几 GB 行情、gzip 13MB ic_cache)会卡住其它连接;
+    # 且默认 request_queue_size=5 太小, 并发一多内核直接 Connection refused → 模块加载失败 → 页面空白。
+    class _Server(ThreadingHTTPServer):
+        request_queue_size = 128      # 标准库默认仅 5; 提到与 macOS somaxconn 一致
+        daemon_threads = True         # 主进程退出时不被残留请求线程卡住
+    _Server(("0.0.0.0", port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

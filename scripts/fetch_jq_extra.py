@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from datetime import date
@@ -694,7 +695,7 @@ def fetch_concept_perf(start: str, end: str) -> None:
     成分代码表改读 data/ths_concept/concept_members_latest.csv(含北交所, 但聚宽无其行情, 自动缺)。"""
     from jqdatasdk import get_price
 
-    members = BASE / "data" / "ths_concept" / "concept_members_latest.csv"
+    members = ROOT / "data" / "ths_concept" / "concept_members_latest.csv"
     if not members.exists():
         members = out_path("concept_members_latest.csv")   # 兼容: 未消化 THS 时退回旧表
     if not members.exists():
@@ -726,6 +727,14 @@ def fetch_concept_perf(start: str, end: str) -> None:
                                panel=False, skip_paused=False)
                 break
             except Exception as exc:
+                # 聚宽对单只无效代码（次新股未入库等）会抛异常搞挂整批：
+                # 从错误信息里提取坏代码剔除后立即重试，不消耗重试次数
+                m = re.search(r"无效的证券代码[:\s]*'([A-Z0-9.]+)'", str(exc))
+                if m and m.group(1) in codes:
+                    bad = m.group(1)
+                    codes = [c for c in codes if c != bad]
+                    log(f"剔除无效代码 {bad}（聚宽无行情），剩余 {len(codes)} 只，重试")
+                    continue
                 if attempt == 3:
                     log(f"[{i}/{len(windows)}] {d1}~{d2} 三次失败, 跳过: {exc}")
                     df = pd.DataFrame()
